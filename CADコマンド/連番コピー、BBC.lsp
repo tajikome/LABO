@@ -1,6 +1,10 @@
-(defun c:BBC (/ *error* e p1 t1 p2 p_list ent_list last_e ss pre txt_types)
+(defun c:BBC (/ *error* e e0 p1 t1 p2 p_list ent_list last_e ref ss pre txt_types ugroup)
   ;; --- エラー・安全終了処理 ---
   (defun *error* (m)
+    ;; Esc等で抜けた場合もUNDOグループを閉じる
+    (if ugroup
+      (vl-catch-all-apply '(lambda () (command "._UNDO" "_End")))
+    )
     (setvar "CMDECHO" 1)
     (princ "\nBBC 終了")
     (princ)
@@ -12,7 +16,8 @@
   ;; 事前に文字が選択済みなら、それをコピー元にしてその続きの番号から開始
   (setq txt_types '("TEXT" "MTEXT")
         e nil
-        pre nil)
+        pre nil
+        ugroup nil)
   (if (and (setq ss (ssget "_I"))
            (setq e (ssname ss 0))
            (member (cdr (assoc 0 (entget e))) txt_types))
@@ -30,13 +35,18 @@
            (setq p1 (getpoint "\nコピーの基点を指定: ")))
     (progn
       (command "._UNDO" "_Begin")
-      (setq ent_list nil
+      (setq ugroup T)
+      (setq e0 e                ; 最初のコピー元（全部戻したときに復帰する用）
+            ent_list nil
             p_list (list p1))
       
       (while t
         ;; 次の番号（またはアルファベット）を計算
         (setq t1 (inc (cdr (assoc 1 (entget e)))))
         (princ (strcat "\r>>> 配置: [" t1 "]  [左クリック]:確定  [右クリック]:ひとつ戻る  [Esc]:終了 "))
+        
+        ;; COPY前の最終図形を記録（右クリック時に混入した余計なコピーを消すため）
+        (setq ref (entlast))
         
         ;; 2. 標準COPYコマンドでダイレクトにドラッグ配置
         (command "._copy" e "" "_none" (car p_list) pause)
@@ -47,12 +57,17 @@
         ;; 3. 右クリック判定（座標が動いていなければ「ひとつ戻る」）
         (if (equal p2 (car p_list) 1e-6)
           (progn
+            ;; 【重要】右クリック(Enter)すると、COPYは「基点の座標値を変位量」として
+            ;; 勝手にコピーを作ってしまい、変な位置に文字が出る。それを削除する。
+            (bbc-del-after ref)
+            
             (if ent_list
               (progn
                 (entdel (car ent_list))
                 (setq ent_list (cdr ent_list)
                       p_list (cdr p_list)
-                      e (if ent_list (car ent_list) (car (entsel "\n再選択してください: "))))
+                      ;; 全部戻したら最初のコピー元に復帰（再選択は不要）
+                      e (if ent_list (car ent_list) e0))
                 (princ "\n>>> ひとつ戻りました")
               )
               (princ "\n>>> 戻る対象がありません")
@@ -76,10 +91,21 @@
         )
       )
       (command "._UNDO" "_End")
+      (setq ugroup nil)
     )
   )
   (setvar "CMDECHO" 1)
   (princ)
+)
+
+;; --- 指定図形より後に作られた図形をすべて削除する関数 ---
+(defun bbc-del-after (ref / en nx)
+  (setq en (if ref (entnext ref) (entnext)))
+  (while en
+    (setq nx (entnext en))
+    (entdel en)
+    (setq en nx)
+  )
 )
 
 ;; --- 連番・アルファベット自動判定関数 ---

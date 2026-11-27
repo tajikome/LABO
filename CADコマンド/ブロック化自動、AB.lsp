@@ -36,11 +36,28 @@
   )
 )
 
-;; 未使用のブロック名を返す
-(defun abk-newname (/ n nm)
-  (setq n 1)
-  (while (tblsearch "BLOCK" (setq nm (strcat "BLK_" (itoa n))))
-    (setq n (1+ n))
+(setq *abk-seed* nil)
+
+;; 0 ～ n-1 の乱数を返す
+(defun abk-rand (n)
+  (setq *abk-seed*
+    (1+ (rem (+ (* (if *abk-seed* *abk-seed* 1) 75)
+                74
+                (rem (getvar "MILLISECS") 65536))
+             65536))
+  )
+  (rem *abk-seed* n)
+)
+
+;; ランダムな未使用ブロック名 (例: BLK_K7Q2ZP9A) を返す
+(defun abk-newname (/ chars nm i)
+  (setq chars "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+  (setq nm "")
+  (while (or (= nm "") (tblsearch "BLOCK" nm))
+    (setq nm "BLK_" i 0)
+    (repeat 8
+      (setq nm (strcat nm (substr chars (1+ (abk-rand 36)) 1)))
+    )
   )
   nm
 )
