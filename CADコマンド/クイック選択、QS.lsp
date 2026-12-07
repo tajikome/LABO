@@ -1,142 +1,24 @@
 ;;; ============================================================
-;;;  QS - クイック選択拡張 (v14: ダイアログのサイズ可変・最大化・F11フルスクリーン対応・v13: 検索範囲をUIから廃止しコマンドライン指定へ変更・v10: ロック・凍結レイヤーのオブジェクトを除外・[7]回転角度を追加・フルスクリーン展開時のマウスホイール対応・項目欄をフルスクリーン展開・フッター/ヘッダー領域縮小・右クリックで決定・UI拡大・文字サイズ12・単一項目の表示不具合修正)
+;;;  QS - クイック選択拡張 (v16)
 ;;;
-;;;  必要なファイルは QS.lsp 1本だけです。コマンド名は "QS" です。
-;;;  PowerShell(WPF)のダイアログ用スクリプトはこのファイルの中に
-;;;  文字列として埋め込まれており、実行のたびに一時フォルダへ
-;;;  自動的に書き出されます(qse-write-ps1-script関数)。
+;;;  コマンド
+;;;    QS : 基準図形を選択 → ダイアログで条件指定 → 検索範囲を指定して選択
+;;;    QN : 順番選択の次の値を選択
+;;;    QB : 順番選択の前の値を選択
 ;;;
-;;;  v15での変更点:
-;;;   ・オブジェクトタイプに「雲マーク」「長方形」「ドーナツ」を追加。
-;;;     いずれも実体はポリラインのため、形状(雲マークは拡張データも)で判定する。
-;;;     これらは「ポリライン」とは別の項目になる
-;;;   ・マルチライン等の日本語ラベルを追加
+;;;  検索範囲(ダイアログで適用した後にコマンドラインで指定)
+;;;    Enter → 窓選択・クリック(何も選ばなければ現在の空間全体)
+;;;    P     → 閉じたポリラインの内側
 ;;;
-;;;  v14での変更点:
-;;;   ・ダイアログのサイズを自由に変えられるようにした。標準の細いリサイズ枠は
-;;;     やめ、上下左右の縁(幅8〜10px)と四隅(18px)に専用のつかみ領域を設置。
-;;;     右下には目印のつまみ(◢)も表示。ドラッグで拡大・縮小できる(最小 640x460)
-;;;   ・ヘッダーに「□」ボタンを追加。押す(またはヘッダーをダブルクリック)と
-;;;     作業領域いっぱいに最大化し、もう一度で元の大きさに戻る
-;;;   ・F11キーで画面全体のフルスクリーン表示(もう一度で元に戻る)
-;;;   ・SizeToContentと一覧領域の固定高さ(600)を廃止。ウィンドウの大きさに
-;;;     合わせて項目欄の一覧が高くなり(最小150)、項目欄タイトルの展開表示
-;;;     ([-])も大きさに追従する
-;;;   ・文字サイズを変更できるようにした。ヘッダーの[A-][A+]ボタン、または
-;;;     Ctrl+マウスホイール(Ctrl+[+]/[-]、Ctrl+[0]で100%に戻す)で70%〜200%を
-;;;     10%刻みで拡大縮小する。倍率は %APPDATA%\QS_fontscale.txt に保存され、
-;;;     次回起動時も引き継がれる
-;;;   ・ウィンドウの大きさ・位置・最大化の状態を %APPDATA%\QS_window.txt に
-;;;     保存し、次回起動時に復元する(画面外にはみ出す場合は画面内へ補正)
-;;;   ・検索欄を使った選択のずれを修正
-;;;       (1) 検索で隠れた項目の選択が残り、見た目と違うものまで選択されて
-;;;           いた。Ctrlなしの通常クリックは「選択の置き換え」とし、隠れた
-;;;           選択も解除する。Ctrl+クリックで追加したぶんは保持される
-;;;       (2) 見出しに「選択 n 件」を表示。検索で隠れた選択があるときは
-;;;           「(検索で隠れた m 件を含む)」とオレンジ色で表示する
-;;;       (3) 検索が表示ラベルの「(n件)」まで対象になっていたため、「1」や
-;;;           「件」で無関係な項目がヒットしていた。名前/文字列そのものだけを
-;;;           対象にした
+;;;  順番選択(いずれかの項目で2つ以上選び、S を指定)
+;;;    M=移動 C=コピー R=回転 S=尺度 E=削除 U=元に戻す
+;;;    N/Enter=次へ B=前へ Q=選択したまま抜ける
 ;;;
-;;;  v13での変更点:
-;;;   ・ダイアログから「検索範囲」欄(ラジオボタン)を削除。範囲の指定は
-;;;     ダイアログで「適用」したあと、コマンドラインで行う方式に変更
-;;;       Enter        : AutoCAD標準の選択(窓=青/交差=緑の標準表示、クリックも可、繰り返し可)
-;;;       何も選ばずEnter: 図面全体(現在の空間)から検索
-;;;       P            : 閉じたポリラインを選び、その内側を選択
-;;;   ・前回値の記憶(QS_LastRange)は廃止
-;;;
-;;;  v12での変更点:
-;;;   ・[5]ブロック名の項目欄にも検索欄を追加(ブロック名の一部を入力すると
-;;;     一覧が絞り込まれる。大文字小文字は区別しない)
-;;;
-;;;  v11での変更点(見直し):
-;;;   ・画層名・線種名・ブロック名・文字列内容に # @ . * ? , [ ] などが
-;;;     含まれるとssgetのワイルドカードとして解釈され、意図しない
-;;;     オブジェクトまで選択されていたのを修正(` でエスケープ)
-;;;   ・ダイナミックブロックが "*U123" のような匿名名で表示され、選ぶと
-;;;     全ブロックがヒットしていたのを修正(実効名 EffectiveName で集計・判定)
-;;;   ・ブロック名の条件がHATCHのパターン名(グループコード2)にも
-;;;     ヒットしていたのを修正(ブロック参照のみを対象に判定)
-;;;   ・属性(ATTRIB)の値やオブジェクトタイプ「属性」を選んでも、ssgetは
-;;;     属性を直接選べないため常に0件だったのを修正。属性値に一致する
-;;;     ブロック参照を選択するようにした
-;;;   ・回転角度は丸めた値の完全一致ではなく ±0.005° の範囲で判定する
-;;;     (0°と360°付近も同一視)。円弧(ARC)のグループコード50は
-;;;     「開始角度」なので回転角度の一覧・条件から除外
-;;;   ・「図面全体から検索」で他のレイアウトのオブジェクトまで
-;;;     選択されていたのを修正(現在の空間のみ)
-;;;   ・検索欄に文字を入力すると、それまでの選択が消えていたのを修正
-;;;     (絞り込みで隠れた項目の選択も保持される)
-;;;   ・選択中にEscで中断したとき一時ファイルが残らないようにした
-;;;
-;;;  v10での変更点:
-;;;   ・ロックされたレイヤー・凍結されたレイヤーのオブジェクトを除外する。
-;;;     基準オブジェクトの中にこれらが含まれていても、条件設定(各項目欄の
-;;;     一覧)には反映されない。また最終的な選択時も、「図面全体から検索」
-;;;     (ssget "X")はロック・凍結を無視してヒットしてしまうため、
-;;;     検索範囲によらず統一して除外するようにした
-;;;
-;;;  v9での変更点:
-;;;   ・項目欄に [7] 回転角度 を追加。DXFグループコード50(ラジアン)を
-;;;     度数に変換し、0〜360度の範囲に正規化のうえ小数点2桁で丸めて
-;;;     件数付きで一覧表示する(例: "90.00° (3件)")。
-;;;     ※ 丸めた度数をそのままssgetフィルタの値(ラジアンへ逆変換)として
-;;;     使うため、表示上は同じ角度でも実際のデータがごく僅かに異なる
-;;;     (例: スクリプト等で直接ラジアン値を与えて作成された場合)と、
-;;;     一覧上は同じに見えてもすべては選択されないことがある。
-;;;     「90」「180」など、コマンドで角度を直接入力して回転させた
-;;;     オブジェクト同士であれば通常は同じ値になり問題ない。
-;;;
-;;;  v8での変更点:
-;;;   ・ダイアログのウィンドウを大きく(幅1000→1200、一覧の高さ108→150 など)し、
-;;;     UIの文字サイズは12に統一し、左右の項目欄の間隔も広げた(16→32)。
-;;;     検索欄は上下の余白を詰めて低くした。
-;;;   ・(v13で廃止) 「検索範囲」は前回選んだ値で起動する。値はAutoCAD環境変数
-;;;     (getenv/setenv の QS_LastRange)に保存するので、図面を替えたり
-;;;     AutoCADを再起動しても引き継がれる。適用(OK)したときだけ更新される。
-;;;   ・ダイアログ内(検索欄を除く)を右クリックすると、「適用」ボタンを
-;;;     押したのと同じ扱いになる。検索欄の上で右クリックした場合は、
-;;;     従来通り右クリックメニュー(コピー/貼り付け)を優先する。
-;;;   ・タイトルバー(▼アイコンとタイトル文字の部分)の高さ・アイコンの
-;;;     大きさを縮小(高さ56→40、▼アイコン16→13、閉じるボタン52x56→40x40)
-;;;   ・フッター(検索範囲欄・下部ボタン)の余白を詰めて全体を縮小
-;;;   ・項目欄のタイトルをクリックしたときの展開を、欄内で少し大きくする
-;;;     方式から、ダイアログ全体を使って表示する方式(フルスクリーン風)に変更。
-;;;     同じ場所をもう一度クリックすると元の一覧表示に戻る。
-;;;   ・フルスクリーン表示中、一覧の高さを「自動(NaN)」ではなく具体的な
-;;;     ピクセル数で指定するよう変更。ウィンドウの高さはダイアログの内容量に
-;;;     合わせて自動調整される(SizeToContent)ため、高さを自動のままにすると
-;;;     一覧の枠がスクロールバーを持たずに際限なく伸びてしまい、マウスホイールで
-;;;     のスクロールが効かなくなる。あらかじめ計算した高さを与えることで、
-;;;     項目数が多いときは一覧の中でスクロール(マウスホイール対応)するようにした。
-;;;     小さい画面ではみ出さないよう、作業領域に合わせて幅・高さの上限を自動調整
-;;;   ・ブロック名/文字列内容が1種類だけのとき、先頭1文字しか表示
-;;;     されない不具合を修正(PowerShell側Get-Sectionの戻り値が1要素だと
-;;;     文字列に展開されてしまうため、カンマ演算子で包んでリストのまま返す)
-;;;
-;;;  v5での変更点:
-;;;   ・コマンド名を QSE → QS に変更
-;;;   ・オブジェクトタイプを日本語ラベルで表示
-;;;     (内部的なDXF実体名とは別に表示用ラベルを用意し、
-;;;      "DXF名|日本語ラベル" の形でPowerShell側へ渡す。
-;;;      選択結果はTagとして保持しているDXF名の方が返るため、
-;;;      LISP側での逆変換は不要)
-;;;   ・各項目欄(カード)に色を付けて見分けやすく
-;;;
-;;;  仕組み:
-;;;   1) 選択オブジェクトからプロパティを収集
-;;;   2) データをテキストファイルに書き出し (###見出し### 区切り形式)
-;;;   3) 埋め込みPowerShellスクリプトを一時ファイルへ書き出す
-;;;   4) WScript.Shell経由でPowerShellを同期起動しWPFダイアログを表示
-;;;   5) ユーザーの選択結果を同形式のテキストファイルから読み込み
-;;;   6) 従来通りssgetフィルタを構築して選択を実行
-;;;   7) 一時ファイル(データ・PS1とも)を削除して後片付け
-;;;
-;;;  文字コード: PowerShell側は -Encoding Default (システムANSI)
-;;;  を使用しており、AutoLISPの標準open/write-line/read-lineと
-;;;  揃えています。Windows PowerShell 5.1 (powershell.exe) を
-;;;  前提としています(PowerShell 7 / pwsh.exeではありません)。
+;;;  補足
+;;;    ・ロック/凍結レイヤーの図形は対象外
+;;;    ・ダイアログ(WPF)は埋め込みスクリプトを一時ファイルに書き出して起動する
+;;;    ・Windows PowerShell 5.1 (powershell.exe) が必要
+;;;    ・ダイアログの設定は %APPDATA% の QS_window.txt / QS_fontscale.txt に保存
 ;;; ============================================================
 
 ;; ---------- ファイル入出力ヘルパー ----------
@@ -144,6 +26,12 @@
 (defun qse-write-section (fn header lst)
   (write-line (strcat "###" header "###") fn)
   (foreach v lst (write-line v fn))
+)
+
+;; 存在する一時ファイルを削除する
+(defun qse-delete-files (paths)
+  (foreach f paths
+    (if (and f (findfile f)) (vl-file-delete f)))
 )
 
 ;; PowerShell側が書き出した結果ファイルを読み込み、
@@ -1467,23 +1355,9 @@
   nm
 )
 
-;; ブロック参照にぶら下がる属性(ATTRIB)のうち、値がtxtListに含まれるものがあるか
-(defun qse-insert-has-att-text (ent txtList / attEnt attData found)
-  (setq attEnt (entnext ent))
-  (while (and attEnt (not found)
-              (/= (cdr (assoc 0 (setq attData (entget attEnt)))) "SEQEND"))
-    (if (and (= (cdr (assoc 0 attData)) "ATTRIB")
-             (member (cdr (assoc 1 attData)) txtList))
-      (setq found T)
-    )
-    (setq attEnt (entnext attEnt))
-  )
-  found
-)
-
-;; ssgetで絞り込めない条件(ブロック実効名・文字列内容・属性)をLISP側で判定する
+;; ssgetで絞り込めない条件(ブロック実効名・文字列内容・属性の有無)をLISP側で判定する
 ;;   selBlks : ブロック参照で、実効名が一覧に含まれること
-;;   selTxts : TEXT/MTEXT/ATTDEFは内容が一致、ブロック参照は属性値が一致すること
+;;   selTxts : TEXT/MTEXTの内容が一致すること(属性の値は対象外)
 ;;   attOnly : タイプ「属性」が選ばれ「ブロック参照」は選ばれていないとき、
 ;;             ブロック参照は属性付きのものに限る
 (defun qse-post-match (ent entData selBlks selTxts attOnly / typ ok)
@@ -1495,14 +1369,7 @@
     (setq ok (and (= typ "INSERT") (member (qse-block-name ent entData) selBlks)))
   )
   (if (and ok selTxts)
-    (setq ok
-      (cond
-        ((member typ '("TEXT" "MTEXT" "ATTDEF")) (member (cdr (assoc 1 entData)) selTxts))
-        ((and (= typ "INSERT") (= (cdr (assoc 66 entData)) 1))
-         (qse-insert-has-att-text ent selTxts))
-        (T nil)
-      )
-    )
+    (setq ok (and (member typ '("TEXT" "MTEXT")) (member (cdr (assoc 1 entData)) selTxts)))
   )
   ok
 )
@@ -1603,23 +1470,213 @@
   ssRes
 )
 
+;; ---------- v16: 順番選択(値ごとに上から1つずつ) ----------
+(setq *qse-groups* nil *qse-idx* 0)
+
+;; entが、項目欄catの値vに該当するか
+(defun qse-match-one (cat v ent / d typ a x)
+  (setq d (entget ent) typ (cdr (assoc 0 d)))
+  (cond
+    ((= cat 1) (if (= v "ATTRIB")
+                 (and (= typ "INSERT") (= (cdr (assoc 66 d)) 1))
+                 (= (qse-obj-type ent d) v)))
+    ((= cat 2) (= (strcase (cdr (assoc 8 d))) (strcase v)))
+    ((= cat 3) (= (if (assoc 62 d) (cdr (assoc 62 d)) 256) (atoi v)))
+    ((= cat 4) (= (strcase (if (assoc 6 d) (cdr (assoc 6 d)) "ByLayer")) (strcase v)))
+    ((= cat 5) (and (= typ "INSERT") (= (qse-block-name ent d) v)))
+    ((= cat 6) (and (member typ '("TEXT" "MTEXT")) (= (cdr (assoc 1 d)) v)))
+    ((= cat 7) (if (setq a (cdr (assoc 50 d)))
+                 (progn
+                   (setq x (abs (- (/ (* a 180.0) pi) (atof v))))
+                   (<= (min x (abs (- 360.0 x))) 0.0051))))
+  )
+)
+
+;; 選択結果を値ごとのグループに分ける。1つの図形は最初に該当したグループだけに入る
+(defun qse-make-groups (ss cat vals / i rest hit other groups)
+  (repeat (setq i (sslength ss))
+    (setq rest (cons (ssname ss (setq i (1- i))) rest)))
+  (foreach v vals
+    (setq hit nil other nil)
+    (foreach e rest
+      (if (qse-match-one cat v e)
+        (setq hit (cons e hit))
+        (setq other (cons e other))))
+    (setq rest (reverse other))
+    (if hit
+      (setq groups (cons (cons (if (= cat 1) (qse-type-label v) v) (reverse hit)) groups)))
+  )
+  (reverse groups)
+)
+
+;; 現在のグループのうち、削除されていない図形の選択セット
+(defun qse-group-ss ( / ss)
+  (setq ss (ssadd))
+  (foreach e (cdr (nth *qse-idx* *qse-groups*))
+    (if (entget e) (ssadd e ss)))
+  ss
+)
+
+(defun qse-group-title (ss)
+  (strcat "[" (itoa (1+ *qse-idx*)) "/" (itoa (length *qse-groups*)) "] "
+          (car (nth *qse-idx* *qse-groups*)) " : " (itoa (sslength ss)) "個")
+)
+
+(defun qse-highlight (ss mode / i)
+  (if ss
+    (repeat (setq i (sslength ss))
+      (setq i (1- i))
+      (if (entget (ssname ss i)) (redraw (ssname ss i) mode))))
+)
+
+;; 直前の操作を取り消して、その項目に戻る。hist は qse-step-loop の変数
+(defun qse-undo-step ()
+  (if hist
+    (progn
+      (command "_.UNDO" "_Back")
+      (setq *qse-idx* (car hist) hist (cdr hist))
+      (princ "\n直前の操作を元に戻しました。"))
+    (princ "\n元に戻せる操作はありません。"))
+)
+
+;; 操作の直前に呼び、元に戻せる位置を記録する。hist は qse-step-loop の変数
+(defun qse-mark-step ()
+  (command "_.UNDO" "_Mark")
+  (setq hist (cons *qse-idx* hist))
+)
+
+;; 順番に操作するループ(移動/コピー/回転/尺度/削除)
+(defun qse-step-loop ( / ss p done op opName advance hist *error*)
+  (setq op "_.MOVE" opName "移動")
+  (defun *error* (msg)
+    (qse-highlight ss 4)
+    (princ "\n中断しました。QN=次 / QB=前 で続きから選択できます。")
+    (princ)
+  )
+  (while (not done)
+    (setq ss (qse-group-ss))
+    (qse-highlight ss 3)
+    (princ (strcat "\n" (qse-group-title ss)))
+    (initget "M C R S E U N B Q")
+    (setq p (getpoint (strcat "\n" opName "の基点 または [移動(M)/コピー(C)/回転(R)/尺度(S)/削除(E)/元に戻す(U)/次へ(N)/前へ(B)/抜ける(Q)] <次へ>: ")))
+    (setq advance nil)
+    (cond
+      ((equal p "M") (setq op "_.MOVE" opName "移動"))
+      ((equal p "C") (setq op "_.COPY" opName "コピー"))
+      ((equal p "R") (setq op "_.ROTATE" opName "回転"))
+      ((equal p "S") (setq op "_.SCALE" opName "尺度変更"))
+      ((equal p "E")
+       (if (> (sslength ss) 0)
+         (progn
+           (qse-mark-step)
+           (command "_.ERASE" ss "")))
+       (setq advance T))
+      ((equal p "U")
+       (qse-highlight ss 4)
+       (qse-undo-step))
+      ((equal p "Q")
+       (qse-highlight ss 4)
+       (sssetfirst nil ss)
+       (princ "\n選択したまま終了しました。QN=次 / QB=前")
+       (setq done T))
+      ((equal p "B")
+       (if (> *qse-idx* 0)
+         (progn (qse-highlight ss 4) (setq *qse-idx* (1- *qse-idx*)))
+         (princ "\n最初の項目です。")))
+      ((or (null p) (equal p "N")) (setq advance T))
+      (T
+       (if (> (sslength ss) 0)
+         (progn
+           (qse-mark-step)
+           (command op ss "" "_non" p)
+           (while (> (getvar "CMDACTIVE") 0) (command pause))))
+       (setq advance T))
+    )
+    (if advance
+      (progn
+        (qse-highlight ss 4)
+        (if (< *qse-idx* (1- (length *qse-groups*)))
+          (setq *qse-idx* (1+ *qse-idx*))
+          (progn
+            ;; 最後の項目の間違いも戻せるように、終了前に確認する
+            (initget "U")
+            (if (equal (getkword "\nすべての項目が終わりました [元に戻す(U)] <終了>: ") "U")
+              (qse-undo-step)
+              (setq done T))))))
+  )
+  (princ)
+)
+
+;; QN / QB : 次・前のグループを選択するだけ(回転や削除など自由な操作用)
+(defun qse-jump (stp / n ss)
+  (cond
+    ((null *qse-groups*) (princ "\n先にQSで順番選択を実行してください。"))
+    (T
+     (setq n (+ *qse-idx* stp))
+     (if (or (< n 0) (>= n (length *qse-groups*)))
+       (princ "\nこれ以上の項目はありません。")
+       (progn
+         (setq *qse-idx* n ss (qse-group-ss))
+         (sssetfirst nil ss)
+         (princ (strcat "\n" (qse-group-title ss))))))
+  )
+  (princ)
+)
+(defun c:QN () (qse-jump 1))
+(defun c:QB () (qse-jump -1))
+
+;; 2つ以上選んだ項目欄があれば、順番選択するか確認する
+;; 戻り値: グループのリスト(一括の場合はnil)
+(defun qse-ask-step (ss sels alls / cat multi keys k vals names)
+  (setq names '("タイプ" "画層" "色" "線種" "ブロック名" "文字列" "角度") cat 0)
+  (foreach s sels
+    (setq cat (1+ cat))
+    (if (> (length s) 1) (setq multi (append multi (list cat)))))
+  (if multi
+    (progn
+      (initget "A S")
+      (if (= (getkword "\n選択方法 [一括(A)/順番(S)] <一括>: ") "S")
+        (progn
+          (setq cat (car multi))
+          (if (> (length multi) 1)
+            (progn
+              (setq keys "" k "")
+              (foreach c multi
+                (setq keys (strcat keys (itoa c) " ")
+                      k (strcat k " " (itoa c) "=" (nth (1- c) names))))
+              (initget keys)
+              (if (setq k (getkword (strcat "\n順番にする項目" k " <" (itoa cat) ">: ")))
+                (setq cat (atoi k)))))
+          ;; ダイアログの一覧と同じ「上から」の順に並べる
+          (setq vals
+            (vl-remove-if-not
+              '(lambda (v)
+                 (if (= cat 7)
+                   (vl-some '(lambda (x) (equal (atof x) (atof v) 0.001)) (nth 6 sels))
+                   (member v (nth (1- cat) sels))))
+              (nth (1- cat) alls)))
+          (qse-make-groups ss cat vals)
+        )
+      )
+    )
+  )
+)
+
 (defun c:QS ( / ssBase i entData objType layerName colorVal ltypeVal blkName txtContent
                    typeList layerList colorList ltypeList blkList txtList
                    blkCountAlist txtCountAlist blkCountList txtCountList
                    rotVal rotDeg rotKey angleCountAlist angleList angleCountList
-                   attEnt attData attTxt
+                   attEnt attData 
                    inFile outFile ps1File fn result
                    selTypes selLayers selColors selLtypes selBlks selTxts selAngles
                    selResult errMsg
                    filterList ssFilter
-                   ent attOnly blkPat shapeType wantTypes *error* )
+                   ent attOnly blkPat shapeType wantTypes origTypes groups *error* )
   (vl-load-com)
 
   ;; Escなどで中断したときも一時ファイルを残さない
   (defun *error* (msg)
-    (foreach f (list inFile outFile ps1File)
-      (if (and f (findfile f)) (vl-file-delete f))
-    )
+    (qse-delete-files (list inFile outFile ps1File))
     (if (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*"))
       (princ (strcat "\nエラー: " msg))
     )
@@ -1699,9 +1756,6 @@
                         (progn
                           (if (not (member "ATTRIB" typeList))
                             (setq typeList (cons "ATTRIB" typeList)))
-                          (setq attTxt (cdr (assoc 1 attData)))
-                          (if attTxt
-                            (setq txtCountAlist (qse-count-inc txtCountAlist attTxt)))
                         )
                       )
                       (setq attEnt (entnext attEnt))
@@ -1711,9 +1765,8 @@
               )
             )
 
-            ;; 文字列系エンティティ(TEXT/MTEXT/ATTDEF/ATTRIB)は内容ごとに件数を集計
-            (if (or (= objType "TEXT") (= objType "MTEXT")
-                    (= objType "ATTDEF") (= objType "ATTRIB"))
+            ;; 文字(TEXT/MTEXT)は内容ごとに件数を集計
+            (if (or (= objType "TEXT") (= objType "MTEXT"))
               (progn
                 (setq txtContent (cdr (assoc 1 entData)))
                 (if txtContent
@@ -1810,6 +1863,7 @@
              ;; ---------- 5. ssgetフィルタの構築 ----------
              ;; 属性(ATTRIB)はssgetで直接選べないので、タイプ「属性」は
              ;; ブロック参照に置き換え、属性付きかどうかは後段で判定する
+             (setq origTypes selTypes)
              (setq attOnly (and (member "ATTRIB" selTypes) (not (member "INSERT" selTypes))))
              (if (member "ATTRIB" selTypes)
                (setq selTypes (cons "INSERT" (vl-remove "INSERT" (vl-remove "ATTRIB" selTypes))))
@@ -1859,10 +1913,25 @@
                )
              )
 
+             (setq *qse-groups* nil *qse-idx* 0)
              (if ssFilter
                (progn
-                 (sssetfirst nil ssFilter)
-                 (princ (strcat "\n" (itoa (sslength ssFilter)) " 個のオブジェクトが選択されました。"))
+                 (setq groups
+                   (qse-ask-step ssFilter
+                     (list origTypes selLayers selColors selLtypes selBlks selTxts selAngles)
+                     (list typeList layerList colorList ltypeList blkList txtList angleList)))
+                 (if groups
+                   (progn
+                     (setq *qse-groups* groups)
+                     ;; 中断しても一時ファイルが残らないよう先に削除
+                     (qse-delete-files (list inFile outFile ps1File))
+                     (qse-step-loop)
+                   )
+                   (progn
+                     (sssetfirst nil ssFilter)
+                     (princ (strcat "\n" (itoa (sslength ssFilter)) " 個のオブジェクトが選択されました。"))
+                   )
+                 )
                )
                (princ "\n条件に合致するオブジェクトは見つかりませんでした。")
              )
@@ -1872,12 +1941,10 @@
       )
 
       ;; ---------- 6. 後片付け ----------
-      (if (findfile inFile)  (vl-file-delete inFile))
-      (if (findfile outFile) (vl-file-delete outFile))
-      (if (findfile ps1File) (vl-file-delete ps1File))
+      (qse-delete-files (list inFile outFile ps1File))
     )
   )
   (princ)
 )
-(princ "\n[QS] 読み込まれました。'QS' で実行できます。(単一ファイル/PowerShell-WPF UI版・v15:雲マーク/長方形/ドーナツに対応・v14:ダイアログのサイズ可変/最大化/F11フルスクリーン・v13:検索範囲をコマンドライン指定に変更(標準の窓選択・クリック/P=ポリライン内/選択なしEnter=図面全体)・v12:ブロック名の検索欄を追加・v11:ワイルドカード文字/ダイナミックブロック/属性値の選択を修正・v10:ロック凍結レイヤー除外・[7]回転角度を追加・フルスクリーン展開マウスホイール対応・フッター/ヘッダー領域縮小・右クリックで決定・UI拡大・文字サイズ12・検索範囲は前回値・単一項目表示修正)")
+(princ "\n[QS] v16 を読み込みました。コマンド: QS / QN / QB")
 (princ)
