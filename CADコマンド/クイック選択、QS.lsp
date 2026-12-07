@@ -6,6 +6,12 @@
 ;;;  文字列として埋め込まれており、実行のたびに一時フォルダへ
 ;;;  自動的に書き出されます(qse-write-ps1-script関数)。
 ;;;
+;;;  v15での変更点:
+;;;   ・オブジェクトタイプに「雲マーク」「長方形」「ドーナツ」を追加。
+;;;     いずれも実体はポリラインのため、形状(雲マークは拡張データも)で判定する。
+;;;     これらは「ポリライン」とは別の項目になる
+;;;   ・マルチライン等の日本語ラベルを追加
+;;;
 ;;;  v14での変更点:
 ;;;   ・ダイアログのサイズを自由に変えられるようにした。標準の細いリサイズ枠は
 ;;;     やめ、上下左右の縁(幅8〜10px)と四隅(18px)に専用のつかみ領域を設置。
@@ -1228,6 +1234,14 @@
     ("PDFUNDERLAY"   . "PDFアンダーレイ")
     ("DWFUNDERLAY"   . "DWFアンダーレイ")
     ("DGNUNDERLAY"   . "DGNアンダーレイ")
+    ("MLINE"         . "マルチライン")
+    ("MESH"          . "メッシュ")
+    ("BODY"          . "ボディ")
+    ("SURFACE"       . "サーフェス")
+    ("ACAD_PROXY_ENTITY" . "プロキシオブジェクト")
+    ("QS_CLOUD"      . "雲マーク")
+    ("QS_RECT"       . "長方形")
+    ("QS_DONUT"      . "ドーナツ")
   )
 )
 
@@ -1235,6 +1249,117 @@
 (defun qse-type-label (dxfName / pair)
   (setq pair (assoc dxfName *qse-type-table*))
   (if pair (cdr pair) dxfName)
+)
+
+;; ---------- 形状によるタイプ判定 (v15で追加) ----------
+;; ポリラインの (頂点リスト バルジリスト 閉じているか) を返す
+(defun qse-pline-data (ent entData / pts blg v d closed)
+  (setq closed (= (logand (cdr (assoc 70 entData)) 1) 1))
+  (if (= (cdr (assoc 0 entData)) "LWPOLYLINE")
+    (foreach pair entData
+      (cond
+        ((= (car pair) 10) (setq pts (cons (cdr pair) pts)))
+        ((= (car pair) 42) (setq blg (cons (cdr pair) blg)))
+      )
+    )
+    (progn
+      (setq v (entnext ent))
+      (while (and v (= (cdr (assoc 0 (setq d (entget v)))) "VERTEX"))
+        ;; スプラインフィットの制御点(bit16)は除く
+        (if (= (logand (cdr (assoc 70 d)) 16) 0)
+          (setq pts (cons (cdr (assoc 10 d)) pts)
+                blg (cons (cdr (assoc 42 d)) blg))
+        )
+        (setq v (entnext v))
+      )
+    )
+  )
+  (list (reverse pts) (reverse blg) closed)
+)
+
+;; 雲マーク: 区間が4つ以上で、9割以上が同じ向きの円弧
+(defun qse-cloud-shape-p (blg closed / segs n pos neg)
+  ;; 開いたポリラインの最後のバルジは使われないので除く
+  (setq segs (if closed blg (reverse (cdr (reverse blg)))))
+  (setq n (length segs) pos 0 neg 0)
+  (foreach b segs
+    (cond
+      ((<= 0.15 b 1.2) (setq pos (1+ pos)))
+      ((<= -1.2 b -0.15) (setq neg (1+ neg)))
+    )
+  )
+  (and (>= n 4) (>= (max pos neg) (* 0.9 n)))
+)
+
+;; 長方形: 閉じた直線のみの4頂点で、すべての角が直角
+(defun qse-rect-p (pts blg closed / i a b c u v ok)
+  ;; 始点と終点が重なる5頂点の形も閉じた四角形とみなす
+  (if (and (= (length pts) 5) (equal (car pts) (last pts) 1e-6))
+    (setq pts (reverse (cdr (reverse pts))) closed T)
+  )
+  (if (and closed
+           (= (length pts) 4)
+           (not (vl-some '(lambda (x) (not (equal x 0.0 1e-8))) blg)))
+    (progn
+      (setq ok T i 0)
+      (while (and ok (< i 4))
+        (setq a (nth i pts)
+              b (nth (rem (+ i 1) 4) pts)
+              c (nth (rem (+ i 2) 4) pts)
+              u (list (- (car b) (car a)) (- (cadr b) (cadr a)))
+              v (list (- (car c) (car b)) (- (cadr c) (cadr b))))
+        (if (or (equal (distance '(0.0 0.0) u) 0.0 1e-8)
+                (equal (distance '(0.0 0.0) v) 0.0 1e-8)
+                (> (abs (/ (+ (* (car u) (car v)) (* (cadr u) (cadr v)))
+                           (* (distance '(0.0 0.0) u) (distance '(0.0 0.0) v))))
+                   0.001))
+          (setq ok nil)
+        )
+        (setq i (1+ i))
+      )
+      ok
+    )
+  )
+)
+
+;; 一覧・絞り込みで使うタイプ名を返す
+(defun qse-obj-type (ent entData / typ data pts blg closed)
+  (setq typ (cdr (assoc 0 entData)))
+  (if (or (= typ "LWPOLYLINE")
+          ;; 3Dポリライン(8)・メッシュ(16,64)は対象外
+          (and (= typ "POLYLINE") (= (logand (cdr (assoc 70 entData)) 88) 0)))
+    (progn
+      (setq data (qse-pline-data ent entData)
+            pts (car data) blg (cadr data) closed (caddr data))
+      (cond
+        ;; ドーナツ: 閉じた半円2つで幅があるもの
+        ((and closed (= (length pts) 2)
+              (not (vl-some '(lambda (x) (not (equal (abs x) 1.0 1e-4))) blg))
+              (or (> (cond ((cdr (assoc 43 entData))) (0.0)) 0.0)
+                  (> (cond ((cdr (assoc 40 entData))) (0.0)) 0.0)))
+         "QS_DONUT")
+        ;; 雲マーク: REVCLOUDの拡張データ、または形状
+        ((or (assoc -3 (entget ent '("RevcloudProps")))
+             (qse-cloud-shape-p blg closed))
+         "QS_CLOUD")
+        ((qse-rect-p pts blg closed) "QS_RECT")
+        (T typ)
+      )
+    )
+    typ
+  )
+)
+
+;; 形状判定のタイプ名を、ssgetで使うDXF実体名に置き換える
+(defun qse-dxf-types (types / out)
+  (foreach v types
+    (foreach nm (if (member v '("QS_CLOUD" "QS_RECT" "QS_DONUT"))
+                  '("LWPOLYLINE" "POLYLINE")
+                  (list v))
+      (if (not (member nm out)) (setq out (cons nm out)))
+    )
+  )
+  (reverse out)
 )
 
 ;; ---------- 件数集計ヘルパー (v6で追加) ----------
@@ -1487,7 +1612,7 @@
                    selTypes selLayers selColors selLtypes selBlks selTxts selAngles
                    selResult errMsg
                    filterList ssFilter
-                   ent attOnly blkPat *error* )
+                   ent attOnly blkPat shapeType wantTypes *error* )
   (vl-load-com)
 
   ;; Escなどで中断したときも一時ファイルを残さない
@@ -1520,8 +1645,9 @@
         (if (not (qse-layer-locked-or-frozen layerName))
           (progn
             (setq objType (cdr (assoc 0 entData)))
-            (if (and objType (not (member objType typeList)))
-              (setq typeList (cons objType typeList)))
+            (setq shapeType (qse-obj-type (ssname ssBase i) entData))
+            (if (and shapeType (not (member shapeType typeList)))
+              (setq typeList (cons shapeType typeList)))
 
             (if (and layerName (not (member layerName layerList)))
               (setq layerList (cons layerName layerList)))
@@ -1689,8 +1815,10 @@
                (setq selTypes (cons "INSERT" (vl-remove "INSERT" (vl-remove "ATTRIB" selTypes))))
              )
 
+             ;; 雲マークなどはssgetではポリラインまで絞り、最終判定は後段で行う
+             (setq wantTypes selTypes)
              (setq filterList '())
-             (if selTypes  (setq filterList (append filterList (qse-make-subfilter 0 selTypes))))
+             (if selTypes  (setq filterList (append filterList (qse-make-subfilter 0 (qse-dxf-types selTypes)))))
              (if selLayers (setq filterList (append filterList (qse-make-subfilter 8 selLayers))))
              (if selColors (setq filterList (append filterList (qse-make-subfilter 62 selColors))))
              (if selLtypes (setq filterList (append filterList (qse-make-subfilter 6 selLtypes))))
@@ -1722,6 +1850,7 @@
                    (setq ent (ssname ssFilter i))
                    (setq entData (entget ent))
                    (if (or (qse-layer-locked-or-frozen (cdr (assoc 8 entData)))
+                           (and wantTypes (not (member (qse-obj-type ent entData) wantTypes)))
                            (not (qse-post-match ent entData selBlks selTxts attOnly)))
                      (setq ssFilter (ssdel ent ssFilter))
                    )
@@ -1750,5 +1879,5 @@
   )
   (princ)
 )
-(princ "\n[QS] 読み込まれました。'QS' で実行できます。(単一ファイル/PowerShell-WPF UI版・v14:ダイアログのサイズ可変/最大化/F11フルスクリーン・v13:検索範囲をコマンドライン指定に変更(標準の窓選択・クリック/P=ポリライン内/選択なしEnter=図面全体)・v12:ブロック名の検索欄を追加・v11:ワイルドカード文字/ダイナミックブロック/属性値の選択を修正・v10:ロック凍結レイヤー除外・[7]回転角度を追加・フルスクリーン展開マウスホイール対応・フッター/ヘッダー領域縮小・右クリックで決定・UI拡大・文字サイズ12・検索範囲は前回値・単一項目表示修正)")
+(princ "\n[QS] 読み込まれました。'QS' で実行できます。(単一ファイル/PowerShell-WPF UI版・v15:雲マーク/長方形/ドーナツに対応・v14:ダイアログのサイズ可変/最大化/F11フルスクリーン・v13:検索範囲をコマンドライン指定に変更(標準の窓選択・クリック/P=ポリライン内/選択なしEnter=図面全体)・v12:ブロック名の検索欄を追加・v11:ワイルドカード文字/ダイナミックブロック/属性値の選択を修正・v10:ロック凍結レイヤー除外・[7]回転角度を追加・フルスクリーン展開マウスホイール対応・フッター/ヘッダー領域縮小・右クリックで決定・UI拡大・文字サイズ12・検索範囲は前回値・単一項目表示修正)")
 (princ)
