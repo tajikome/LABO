@@ -1474,8 +1474,8 @@
 (setq *qse-groups* nil *qse-idx* 0)
 
 ;; entが、項目欄catの値vに該当するか
-(defun qse-match-one (cat v ent / d typ a x)
-  (setq d (entget ent) typ (cdr (assoc 0 d)))
+(defun qse-match-one (cat v ent d / typ a x)
+  (setq typ (cdr (assoc 0 d)))
   (cond
     ((= cat 1) (if (= v "ATTRIB")
                  (and (= typ "INSERT") (= (cdr (assoc 66 d)) 1))
@@ -1493,18 +1493,40 @@
 )
 
 ;; 選択結果を値ごとのグループに分ける。1つの図形は最初に該当したグループだけに入る
-(defun qse-make-groups (ss cat vals / i rest hit other groups)
+;; 大量の図形でも固まらないよう、図形データの読み込みは1図形につき1回にする
+(defun qse-make-groups (ss cat vals / i e d n rest found pairs hit groups keys)
+  ;; 画層・色・線種は、比較用の一覧を先に作って組み込み関数で一度に照合する(高速化)
+  (cond
+    ((member cat '(2 4)) (setq keys (mapcar 'strcase vals)))
+    ((= cat 3) (setq keys (mapcar 'atoi vals)))
+  )
   (repeat (setq i (sslength ss))
-    (setq rest (cons (ssname ss (setq i (1- i))) rest)))
+    (setq e (ssname ss (setq i (1- i)))
+          d (entget e))
+    (if keys
+      (setq n (vl-position
+                (cond
+                  ((= cat 2) (strcase (cdr (assoc 8 d))))
+                  ((= cat 3) (if (assoc 62 d) (cdr (assoc 62 d)) 256))
+                  (T (strcase (if (assoc 6 d) (cdr (assoc 6 d)) "ByLayer"))))
+                keys)
+            found n)
+      (progn
+        (setq n 0 rest vals found nil)
+        (while (and rest (not found))
+          (if (qse-match-one cat (car rest) e d)
+            (setq found T)
+            (setq rest (cdr rest) n (1+ n))))))
+    (if found (setq pairs (cons (cons n e) pairs)))
+  )
+  (setq n 0)
   (foreach v vals
-    (setq hit nil other nil)
-    (foreach e rest
-      (if (qse-match-one cat v e)
-        (setq hit (cons e hit))
-        (setq other (cons e other))))
-    (setq rest (reverse other))
+    (setq hit nil)
+    (foreach pr pairs
+      (if (= (car pr) n) (setq hit (cons (cdr pr) hit))))
     (if hit
       (setq groups (cons (cons (if (= cat 1) (qse-type-label v) v) (reverse hit)) groups)))
+    (setq n (1+ n))
   )
   (reverse groups)
 )
@@ -1523,7 +1545,8 @@
 )
 
 (defun qse-highlight (ss mode / i)
-  (if ss
+  ;; 数が多いと固まる恐れがあるため、100個以下のときだけ強調表示する
+  (if (and ss (<= (sslength ss) 100))
     (repeat (setq i (sslength ss))
       (setq i (1- i))
       (if (entget (ssname ss i)) (redraw (ssname ss i) mode))))
@@ -1550,7 +1573,7 @@
   (setq op "_.MOVE" opName "移動")
   (defun *error* (msg)
     (qse-highlight ss 4)
-    (princ "\n中断しました。QN=次 / QB=前 で続きから選択できます。")
+    (princ (strcat "\n中断しました(" msg ")。QN=次 / QB=前 で続きから選択できます。"))
     (princ)
   )
   (while (not done)
@@ -1589,7 +1612,7 @@
          (progn
            (qse-mark-step)
            (command op ss "" "_non" p)
-           (while (> (getvar "CMDACTIVE") 0) (command pause))))
+           (while (> (logand (getvar "CMDACTIVE") 3) 0) (command pause))))
        (setq advance T))
     )
     (if advance
@@ -1655,6 +1678,7 @@
                    (vl-some '(lambda (x) (equal (atof x) (atof v) 0.001)) (nth 6 sels))
                    (member v (nth (1- cat) sels))))
               (nth (1- cat) alls)))
+          (princ (strcat "\n" (itoa (sslength ss)) "個を分類中..."))
           (qse-make-groups ss cat vals)
         )
       )
