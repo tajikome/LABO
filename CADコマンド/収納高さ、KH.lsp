@@ -1,7 +1,7 @@
 (defun c:KH ( / type_choice lower upper has_ueoki ueoki has_kasagi kasagi ss ent eg txt sel hist done h)
   ;; 1. 最初に作成タイプを選択（初期値はN:通常）
-  (initget "N T M")
-  (setq type_choice (getkword "\nタイプを選択 [通常(N)/天板付(T)/モジュラス(M)] : "))
+  (initget "N J T M")
+  (setq type_choice (getkword "\nタイプを選択 [通常(N)/上下(J)/天板付(T)/モジュラス(M)] <N>: "))
   (if (or (= type_choice "") (not type_choice))
     (setq type_choice "N")
   )
@@ -27,9 +27,24 @@
     )
 
     ;; ====================================
-    ;; 【N: 通常】
+    ;; 【N: 通常】 ○○H のみ
     ;; ====================================
     ((= type_choice "N")
+      (if *last_sst_normal*
+        (setq lower (getstring (strcat "\n数字を入力 <" *last_sst_normal* ">: ")))
+        (setq lower (getstring "\n数字を入力: "))
+      )
+      (if (= lower "") (setq lower *last_sst_normal*) (setq *last_sst_normal* lower))
+      (if (and lower (/= lower "") (not (wcmatch (strcase lower) "*H"))) (setq lower (strcat lower "H")))
+
+      ;; テキスト生成
+      (setq txt lower)
+    )
+
+    ;; ====================================
+    ;; 【J: 上下】 下:○○H／上:○○H
+    ;; ====================================
+    ((= type_choice "J")
       ;; 下の数字
       (if *last_sst_lower*
         (setq lower (getstring (strcat "\n下の数字を入力 <" *last_sst_lower* ">: ")))
