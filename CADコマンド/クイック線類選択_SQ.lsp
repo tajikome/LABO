@@ -4,6 +4,9 @@
 ;;;
 ;;;  SQ  : 線種 / 太さ / 長さ / 面積 / 角度 の条件を白基調ダイアログで選んで一括選択
 ;;;        ダイアログ決定後に画面上で検索範囲を選択（Enter・右クリックで図面全体）
+;;;        同じ項目で2つ以上選ぶと「順番(S)」が使える(上から順に1つずつ)
+;;;          T=全自動 A=前回値加算 M=移動 C=コピー R=回転 S=尺度 E=削除
+;;;          U=元に戻す N/Enter=次へ B=前へ Q=抜ける  (QN=次 / QB=前)
 ;;;        各リストは Shift+クリックで範囲選択 / 並び順は 標準・個数順
 ;;;        長さ・面積・角度は「基準と一致（許容誤差）」または「以上・以下の範囲」で指定
 ;;;        長さ = 線分・ポリライン・円(円周)・円弧・楕円・開いたスプライン
@@ -491,8 +494,268 @@
   )
 )
 
+;; ============ 順番選択 (QSと共通の処理) ============
+(setq *qse-groups* nil *qse-idx* 0)
+
+;; 現在のグループのうち、削除されていない図形の選択セット
+(defun qse-group-ss ( / ss)
+  (setq ss (ssadd))
+  (foreach e (cdr (nth *qse-idx* *qse-groups*))
+    (if (entget e) (ssadd e ss)))
+  ss
+)
+
+(defun qse-group-title (ss)
+  (strcat "[" (itoa (1+ *qse-idx*)) "/" (itoa (length *qse-groups*)) "] "
+          (car (nth *qse-idx* *qse-groups*)) " : " (itoa (sslength ss)) "個")
+)
+
+(defun qse-highlight (ss mode / i)
+  ;; 数が多いと固まる恐れがあるため、100個以下のときだけ強調表示する
+  (if (and ss (<= (sslength ss) 100))
+    (repeat (setq i (sslength ss))
+      (setq i (1- i))
+      (if (entget (ssname ss i)) (redraw (ssname ss i) mode))))
+)
+
+;; 直前の操作を取り消して、その項目に戻る。hist は qse-step-loop の変数
+(defun qse-undo-step ()
+  (if hist
+    (progn
+      (command "_.UNDO" "_Back")
+      (setq *qse-idx* (car (car hist))
+            total (cadr (car hist))
+            pitch (caddr (car hist))
+            hist (cdr hist))
+      (princ "\n直前の操作を元に戻しました。"))
+    (princ "\n元に戻せる操作はありません。"))
+)
+
+;; 操作の直前に呼び、元に戻せる位置を記録する。hist は qse-step-loop の変数
+(defun qse-mark-step ()
+  (command "_.UNDO" "_Mark")
+  (setq hist (cons (list *qse-idx* total pitch) hist))
+)
+
+;; 前回の移動量+基準の移動量で、移動またはコピーする。total/pitch は qse-step-loop の変数
+(defun qse-repeat-move (op ss)
+  (qse-mark-step)
+  (setq total (mapcar '+ total pitch))
+  (command op ss "" "_non" '(0.0 0.0 0.0) "_non" total)
+  (while (> (logand (getvar "CMDACTIVE") 3) 0) (command ""))
+)
+
+;; 順番に操作するループ(移動/コピー/回転/尺度/削除)
+(defun qse-step-loop ( / ss p done op opName advance hist total pitch *error*)
+  (setq op "_.MOVE" opName "移動")
+  (defun *error* (msg)
+    (qse-highlight ss 4)
+    (princ (strcat "\n中断しました(" msg ")。QN=次 / QB=前 で続きから選択できます。"))
+    (princ)
+  )
+  (while (not done)
+    (setq ss (qse-group-ss))
+    (qse-highlight ss 3)
+    (princ (strcat "\n" (qse-group-title ss)))
+    (initget "T A M C R S E U N B Q")
+    (setq p (getpoint (strcat "\n" opName "の基点 または [全自動(T)/前回値加算(A)/移動(M)/コピー(C)/回転(R)/尺度(S)/削除(E)/元に戻す(U)/次へ(N)/前へ(B)/抜ける(Q)] <次へ>: ")))
+    (setq advance nil)
+    (cond
+      ((equal p "T")
+       (cond
+         ((not (member op '("_.MOVE" "_.COPY"))) (princ "\n移動かコピーのときに使えます。"))
+         ((null pitch) (princ "\n先に1回、移動かコピーをしてください。"))
+         (T
+          ;; 今の項目から最後の項目まで、続けて前回値加算する
+          (qse-highlight ss 4)
+          (while (not advance)
+            (setq ss (qse-group-ss))
+            (if (> (sslength ss) 0) (qse-repeat-move op ss))
+            (princ (strcat "\n" (qse-group-title ss)))
+            (if (< *qse-idx* (1- (length *qse-groups*)))
+              (setq *qse-idx* (1+ *qse-idx*))
+              (setq advance T))))
+       ))
+      ((equal p "A")
+       (cond
+         ((not (member op '("_.MOVE" "_.COPY"))) (princ "\n移動かコピーのときに使えます。"))
+         ((null pitch) (princ "\n先に1回、移動かコピーをしてください。"))
+         ((> (sslength ss) 0)
+          (qse-repeat-move op ss)
+          (setq advance T))
+       ))
+      ((equal p "M") (setq op "_.MOVE" opName "移動"))
+      ((equal p "C") (setq op "_.COPY" opName "コピー"))
+      ((equal p "R") (setq op "_.ROTATE" opName "回転"))
+      ((equal p "S") (setq op "_.SCALE" opName "尺度変更"))
+      ((equal p "E")
+       (if (> (sslength ss) 0)
+         (progn
+           (qse-mark-step)
+           (command "_.ERASE" ss "")))
+       (setq advance T))
+      ((equal p "U")
+       (qse-highlight ss 4)
+       (qse-undo-step))
+      ((equal p "Q")
+       (qse-highlight ss 4)
+       (sssetfirst nil ss)
+       (princ "\n選択したまま終了しました。QN=次 / QB=前")
+       (setq done T))
+      ((equal p "B")
+       (if (> *qse-idx* 0)
+         (progn (qse-highlight ss 4) (setq *qse-idx* (1- *qse-idx*)))
+         (princ "\n最初の項目です。")))
+      ((or (null p) (equal p "N")) (setq advance T))
+      (T
+       (if (> (sslength ss) 0)
+         (progn
+           (qse-mark-step)
+           (command op ss "" "_non" p)
+           (while (> (logand (getvar "CMDACTIVE") 3) 0) (command pause))
+           ;; 移動量を記録(クリックで指定し直すと基準も更新)
+           (if (member op '("_.MOVE" "_.COPY"))
+             (setq pitch (mapcar '- (getvar "LASTPOINT") p)
+                   total pitch))))
+       (setq advance T))
+    )
+    (if advance
+      (progn
+        (qse-highlight ss 4)
+        (if (< *qse-idx* (1- (length *qse-groups*)))
+          (setq *qse-idx* (1+ *qse-idx*))
+          (progn
+            ;; 最後の項目の間違いも戻せるように、終了前に確認する
+            (initget "U")
+            (if (equal (getkword "\nすべての項目が終わりました [元に戻す(U)] <終了>: ") "U")
+              (qse-undo-step)
+              (setq done T))))))
+  )
+  (princ)
+)
+
+;; QN / QB : 次・前のグループを選択するだけ(回転や削除など自由な操作用)
+(defun qse-jump (stp / n ss)
+  (cond
+    ((null *qse-groups*) (princ "\n先にQSで順番選択を実行してください。"))
+    (T
+     (setq n (+ *qse-idx* stp))
+     (if (or (< n 0) (>= n (length *qse-groups*)))
+       (princ "\nこれ以上の項目はありません。")
+       (progn
+         (setq *qse-idx* n ss (qse-group-ss))
+         (sssetfirst nil ss)
+         (princ (strcat "\n" (qse-group-title ss))))))
+  )
+  (princ)
+)
+(defun c:QN () (qse-jump 1))
+(defun c:QB () (qse-jump -1))
+
+;; ---- 順番選択: 図形が値(種類 . データ)に該当するか ----
+(defun slx-step-match (v ed lt lw len ar q / kind x ang)
+  (setq kind (car v) x (cdr v))
+  (cond
+    ((= kind 'LT) (= lt x))
+    ((= kind 'LW) (= lw x))
+    ((= kind 'LEN) (and len (slx-len-match len (slx-type-name ed) (list x) (cdr (assoc 'tol q)))))
+    ((= kind 'AR) (and ar (slx-len-match ar (slx-type-name ed) (list x) (cdr (assoc 'arTol q)))))
+    ((= kind 'AN)
+     (and (setq ang (slx-ang-of ed))
+          (slx-ang-test ang (cons (cons 'sAn (list x)) q))))
+  )
+)
+
+;; ---- 順番選択: グループ名 ----
+(defun slx-step-label (v / kind x)
+  (setq kind (car v) x (cdr v))
+  (cond
+    ((= kind 'LT) (strcat "線種 " x))
+    ((= kind 'LW) (strcat "太さ " (slx-lw-name (atoi x))))
+    ((= kind 'LEN) (strcat "長さ " (rtos (cadr x) 2 4) " (" (nth 3 x) ")"))
+    ((= kind 'AR) (strcat "面積 " (rtos (cadr x) 2 4) " (" (nth 3 x) ")"))
+    ((= kind 'AN) (strcat "角度 " (rtos (cadr x) 2 2) "°"))
+  )
+)
+
+;; ---- 順番選択: 値ごとに分ける(図形は最初に該当した値だけに入る) ----
+(defun slx-make-groups (ss vals q / i ent ed lt lw len ar needLen needAr n rest found pairs hit groups)
+  (setq needLen (assoc 'LEN vals) needAr (assoc 'AR vals))
+  (repeat (setq i (sslength ss))
+    (setq ent (ssname ss (setq i (1- i)))
+          ed  (entget ent)
+          lt  (strcase (slx-lt-of ed))
+          lw  (itoa (slx-lw-of ed))
+          len (if needLen (slx-len-of ent ed))
+          ar  (if needAr (slx-area-of ent ed))
+          n 0
+          rest vals
+          found nil)
+    (while (and rest (not found))
+      (if (slx-step-match (car rest) ed lt lw len ar q)
+        (setq found T)
+        (setq rest (cdr rest) n (1+ n))))
+    (if found (setq pairs (cons (cons n ent) pairs)))
+  )
+  (setq n 0)
+  (foreach v vals
+    (setq hit nil)
+    (foreach pr pairs
+      (if (= (car pr) n) (setq hit (cons (cdr pr) hit))))
+    (if hit (setq groups (cons (cons (slx-step-label v) hit) groups)))
+    (setq n (1+ n))
+  )
+  (reverse groups)
+)
+
+;; ---- 順番選択: 2つ以上選んだ項目があれば確認。一括の場合はnil ----
+(defun slx-ask-step (ss q / items add multi keys msg k vals)
+  ;; items: (番号 名前 値リスト)  値はダイアログの上からの順
+  (defun add (num name useKey modeKey selKey kind / sel)
+    (setq sel (cdr (assoc selKey q)))
+    (if (and (cdr (assoc useKey q))
+             (or (null modeKey) (= (cdr (assoc modeKey q)) "MATCH"))
+             sel)
+      (setq items (append items
+                    (list (list num name (mapcar '(lambda (x) (cons kind x)) sel))))))
+  )
+  (add 1 "線種" 'uLt nil 'sLt 'LT)
+  (add 2 "太さ" 'uLw nil 'sLw 'LW)
+  (add 3 "長さ" 'uLen 'lMode 'sLen 'LEN)
+  (add 4 "面積" 'uAr 'arMode 'sAr 'AR)
+  (add 5 "角度" 'uAn 'aMode 'sAn 'AN)
+  ;; 長さと面積が両方オンのときは「または」条件なので、1つの項目にまとめる
+  (if (and (assoc 3 items) (assoc 4 items))
+    (setq items
+      (subst (list 3 "長さ・面積" (append (caddr (assoc 3 items)) (caddr (assoc 4 items))))
+             (assoc 3 items)
+             (vl-remove (assoc 4 items) items))))
+  (setq multi (vl-remove-if-not '(lambda (it) (> (length (caddr it)) 1)) items))
+  (if multi
+    (progn
+      (initget "A S")
+      (if (= (getkword "\n選択方法 [一括(A)/順番(S)] <一括>: ") "S")
+        (progn
+          (setq k (car (car multi)))
+          (if (> (length multi) 1)
+            (progn
+              (setq keys "" msg "")
+              (foreach it multi
+                (setq keys (strcat keys (itoa (car it)) " ")
+                      msg (strcat msg " " (itoa (car it)) "=" (cadr it))))
+              (initget keys)
+              (if (setq vals (getkword (strcat "\n順番にする項目" msg " <" (itoa k) ">: ")))
+                (setq k (atoi vals)))))
+          (princ (strcat "\n" (itoa (sslength ss)) "個を分類中..."))
+          (slx-make-groups ss (caddr (assoc k multi)) q)
+        )
+      )
+    )
+  )
+)
+
 ;; ---- メイン ----
-(defun slx-main-body (mode / uLt uLen uLw uAn uAr refSs info n ltL lenL lwL anL arL r q ss out i ent ed one)
+(defun slx-main-body (mode / uLt uLen uLw uAn uAr refSs info n ltL lenL lwL anL arL r q ss out i ent ed one groups)
   (setq *slx-lc* nil)
   (if (null *slx-tol*)    (setq *slx-tol* 0.001))
   (if (null *slx-atol*)   (setq *slx-atol* 0.01))
@@ -571,10 +834,14 @@
                   )
                 )
                 (if (> (sslength out) 0)
-                  (progn
-                    (sssetfirst nil out)
-                    (princ (strcat "\n条件に一致する " (itoa (sslength out))
-                                   " 個のオブジェクトを選択しました。"))
+                  (if (setq groups (slx-ask-step out q))
+                    ;; 順番操作は slx-main 側で実行する
+                    (setq *qse-groups* groups *qse-idx* 0 *slx-step* T)
+                    (progn
+                      (sssetfirst nil out)
+                      (princ (strcat "\n条件に一致する " (itoa (sslength out))
+                                     " 個のオブジェクトを選択しました。"))
+                    )
                   )
                   (princ "\n条件に一致するオブジェクトは見つかりませんでした。")
                 )
@@ -594,6 +861,7 @@
   (setq sm (vl-catch-all-apply 'getvar '("SHORTCUTMENU")))
   (if (not (numberp sm)) (setq sm nil))
   (if sm (vl-catch-all-apply 'setvar (list "SHORTCUTMENU" 0)))
+  (setq *slx-step* nil)
   (setq r (vl-catch-all-apply 'slx-main-body (list mode)))
   (if sm (vl-catch-all-apply 'setvar (list "SHORTCUTMENU" sm)))
   (if (vl-catch-all-error-p r)
@@ -604,6 +872,8 @@
       )
     )
   )
+  ;; 移動などのコマンドはエラー捕捉の外で実行する
+  (if *slx-step* (qse-step-loop))
   (princ)
 )
 
