@@ -12,6 +12,8 @@
 ;;;
 ;;;  順番選択(いずれかの項目で2つ以上選び、S を指定)
 ;;;    M=移動 C=コピー R=回転 S=尺度 E=削除 U=元に戻す
+;;;    T=全自動(残りの値をまとめて前回値加算)
+;;;    A=前回値加算(前回の移動量+最初の移動量で移動/コピー)
 ;;;    N/Enter=次へ B=前へ Q=選択したまま抜ける
 ;;;
 ;;;  補足
@@ -1557,7 +1559,10 @@
   (if hist
     (progn
       (command "_.UNDO" "_Back")
-      (setq *qse-idx* (car hist) hist (cdr hist))
+      (setq *qse-idx* (car (car hist))
+            total (cadr (car hist))
+            pitch (caddr (car hist))
+            hist (cdr hist))
       (princ "\n直前の操作を元に戻しました。"))
     (princ "\n元に戻せる操作はありません。"))
 )
@@ -1565,11 +1570,19 @@
 ;; 操作の直前に呼び、元に戻せる位置を記録する。hist は qse-step-loop の変数
 (defun qse-mark-step ()
   (command "_.UNDO" "_Mark")
-  (setq hist (cons *qse-idx* hist))
+  (setq hist (cons (list *qse-idx* total pitch) hist))
+)
+
+;; 前回の移動量+基準の移動量で、移動またはコピーする。total/pitch は qse-step-loop の変数
+(defun qse-repeat-move (op ss)
+  (qse-mark-step)
+  (setq total (mapcar '+ total pitch))
+  (command op ss "" "_non" '(0.0 0.0 0.0) "_non" total)
+  (while (> (logand (getvar "CMDACTIVE") 3) 0) (command ""))
 )
 
 ;; 順番に操作するループ(移動/コピー/回転/尺度/削除)
-(defun qse-step-loop ( / ss p done op opName advance hist *error*)
+(defun qse-step-loop ( / ss p done op opName advance hist total pitch *error*)
   (setq op "_.MOVE" opName "移動")
   (defun *error* (msg)
     (qse-highlight ss 4)
@@ -1580,10 +1593,33 @@
     (setq ss (qse-group-ss))
     (qse-highlight ss 3)
     (princ (strcat "\n" (qse-group-title ss)))
-    (initget "M C R S E U N B Q")
-    (setq p (getpoint (strcat "\n" opName "の基点 または [移動(M)/コピー(C)/回転(R)/尺度(S)/削除(E)/元に戻す(U)/次へ(N)/前へ(B)/抜ける(Q)] <次へ>: ")))
+    (initget "T A M C R S E U N B Q")
+    (setq p (getpoint (strcat "\n" opName "の基点 または [全自動(T)/前回値加算(A)/移動(M)/コピー(C)/回転(R)/尺度(S)/削除(E)/元に戻す(U)/次へ(N)/前へ(B)/抜ける(Q)] <次へ>: ")))
     (setq advance nil)
     (cond
+      ((equal p "T")
+       (cond
+         ((not (member op '("_.MOVE" "_.COPY"))) (princ "\n移動かコピーのときに使えます。"))
+         ((null pitch) (princ "\n先に1回、移動かコピーをしてください。"))
+         (T
+          ;; 今の項目から最後の項目まで、続けて前回値加算する
+          (qse-highlight ss 4)
+          (while (not advance)
+            (setq ss (qse-group-ss))
+            (if (> (sslength ss) 0) (qse-repeat-move op ss))
+            (princ (strcat "\n" (qse-group-title ss)))
+            (if (< *qse-idx* (1- (length *qse-groups*)))
+              (setq *qse-idx* (1+ *qse-idx*))
+              (setq advance T))))
+       ))
+      ((equal p "A")
+       (cond
+         ((not (member op '("_.MOVE" "_.COPY"))) (princ "\n移動かコピーのときに使えます。"))
+         ((null pitch) (princ "\n先に1回、移動かコピーをしてください。"))
+         ((> (sslength ss) 0)
+          (qse-repeat-move op ss)
+          (setq advance T))
+       ))
       ((equal p "M") (setq op "_.MOVE" opName "移動"))
       ((equal p "C") (setq op "_.COPY" opName "コピー"))
       ((equal p "R") (setq op "_.ROTATE" opName "回転"))
@@ -1612,7 +1648,11 @@
          (progn
            (qse-mark-step)
            (command op ss "" "_non" p)
-           (while (> (logand (getvar "CMDACTIVE") 3) 0) (command pause))))
+           (while (> (logand (getvar "CMDACTIVE") 3) 0) (command pause))
+           ;; 移動量を記録(クリックで指定し直すと基準も更新)
+           (if (member op '("_.MOVE" "_.COPY"))
+             (setq pitch (mapcar '- (getvar "LASTPOINT") p)
+                   total pitch))))
        (setq advance T))
     )
     (if advance
