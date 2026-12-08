@@ -2,6 +2,7 @@
 ;;; BD : ブロックのサイズ(幅・奥行き)を計測 / サイズ指定で検索
 ;;;  - 幅・奥行きを指定 → 図面全体(現在の空間)から該当ブロックを選択
 ;;;    複数のブロック名にヒットした場合は番号付きで内訳を表示し、番号入力でそのブロックだけを選択
+;;;    見つからない場合は、そのサイズの四角形をクリックした位置(左下)に作図
 ;;;  - 指定なし(両方Enter) → 検索範囲を指定(標準=図面全体)して寸法一覧を表示
 ;;;  - 対応図形 : LINE / LWPOLYLINE(円弧セグメント=バルジ対応) / CIRCLE / ARC
 ;;;  - 三角形(TRI150で描く 1辺150の閉じた3頂点ポリライン)は計測から除外
@@ -288,6 +289,47 @@
   )
 )
 
+;; --- 指定サイズの四角形を、クリックした点(左下)に作図 ---
+;;  幅・奥行きの片方が未指定なら入力してもらう(Enterで中止)
+(defun bld_draw_rect (w d / pt x y z pts p)
+  (if (not (and w (> w 0.0)))
+    (progn
+      (initget 6)
+      (setq w (getreal "\n作図する四角形の「幅」を入力 [中止はEnter]: "))
+    )
+  )
+  (if (and w (not (and d (> d 0.0))))
+    (progn
+      (initget 6)
+      (setq d (getreal "\n作図する四角形の「奥行き」を入力 [中止はEnter]: "))
+    )
+  )
+  (if (and w d
+           (setq pt (getpoint (strcat "\n四角形(幅=" (rtos w 2 2) " / 奥行き=" (rtos d 2 2)
+                                      ")の左下の位置をクリック [中止はEnter]: "))))
+    (progn
+      (setq x (car pt) y (cadr pt) z (caddr pt))
+      ;; UCS座標の4隅をWCSに変換
+      (setq pts (mapcar '(lambda (p) (trans p 1 0))
+                        (list (list x y z) (list (+ x w) y z)
+                              (list (+ x w) (+ y d) z) (list x (+ y d) z))))
+      (if (entmake
+            (append
+              (list '(0 . "LWPOLYLINE") '(100 . "AcDbEntity")
+                    (cons 410 (getvar "CTAB"))
+                    '(100 . "AcDbPolyline") '(90 . 4) '(70 . 1)
+                    (cons 38 (caddr (car pts))))
+              (mapcar '(lambda (p) (list 10 (car p) (cadr p))) pts)
+            )
+          )
+        (princ "\n--- 四角形を作図しました ---")
+        (princ "\n四角形を作図できませんでした。")
+      )
+    )
+    (princ "\n--- 作図を中止しました ---")
+  )
+)
+
 ;;; ============================================================
 ;;; メインコマンド
 ;;; ============================================================
@@ -314,7 +356,10 @@
         (progn
           (setq sset (bld_select_all))
           (if (or (null sset) (= (sslength sset) 0))
-            (princ "\n図面内にブロックがありません。")
+            (progn
+              (princ "\n図面内にブロックがありません。")
+              (bld_draw_rect w d)
+            )
             (progn
               (setq final-ss (ssadd) cache nil i 0)
               (while (< i (sslength sset))
@@ -346,6 +391,7 @@
                 (progn
                   (sssetfirst nil nil)
                   (princ "\n--- 指定された条件に一致するブロックはありませんでした ---")
+                  (bld_draw_rect w d)
                 )
               )
             )
