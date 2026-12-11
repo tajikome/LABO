@@ -1,7 +1,37 @@
+(vl-load-com)
+
+;; 画面上の見た目の色を返す
+;; (ByLayer は画層の色に置き換え、ByBlock は 7 として扱う)
+(defun sc:get-color (ent / data color ldata)
+  (setq data  (entget ent)
+        color (cdr (assoc 62 data)))
+  (cond
+    ;; オブジェクトに True Color が指定されている
+    ((assoc 420 data) (list "RGB" (cdr (assoc 420 data))))
+    ;; ByLayer
+    ((or (null color) (= color 256))
+     (setq ldata (entget (tblobjname "LAYER" (cdr (assoc 8 data)))))
+     (if (assoc 420 ldata)
+       (list "RGB" (cdr (assoc 420 ldata)))
+       (abs (cdr (assoc 62 ldata)))
+     )
+    )
+    ;; ByBlock
+    ((= color 0) 7)
+    ;; 色番号
+    (T color)
+  )
+)
+
+;; 非表示・フリーズ画層でなければ T
+(defun sc:visible-p (ent / ldata)
+  (setq ldata (tblsearch "LAYER" (cdr (assoc 8 (entget ent)))))
+  (and (> (cdr (assoc 62 ldata)) 0)
+       (= 0 (logand 1 (cdr (assoc 70 ldata))))
+  )
+)
 
 (defun c:SCOLOR (/ base colors ent color area result all i)
-
-  (vl-load-com)
 
   ;; 1. 基準オブジェクトを複数選択
   (princ "\n基準色を取得するオブジェクトを選択してください: ")
@@ -31,7 +61,17 @@
 
       (if area
         (setq all area)
-        (setq all (ssget "_X"))
+        ;; 図面全体 = 現在の空間のみ
+        (setq all (ssget "_X"
+                         (list (cons 410
+                                     (if (= 1 (getvar "CVPORT"))
+                                       (getvar "CTAB")
+                                       "Model"
+                                     )
+                               )
+                         )
+                  )
+        )
       )
 
       ;; 4. 同色オブジェクトを抽出
@@ -42,7 +82,9 @@
         (repeat (sslength all)
           (setq ent (ssname all i))
 
-          (if (member (sc:get-color ent) colors)
+          (if (and (sc:visible-p ent)
+                   (member (sc:get-color ent) colors)
+              )
             (ssadd ent result)
           )
 
@@ -69,3 +111,6 @@
 
   (princ)
 )
+
+(princ "\nコマンド: SCOLOR")
+(princ)
