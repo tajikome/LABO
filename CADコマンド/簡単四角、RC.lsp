@@ -10,10 +10,16 @@
 ;;;     K : KL   M : TRI   R : RC（四角形のみ）
 ;;;   起動コマンド（開始時のモードを選ぶ）
 ;;;     RC : 四角形のみ   RCK : KL付き   RCM : TRI付き
+;;;   単体コマンド（現在の画層に作図、ブロック化なし）
+;;;     KL : 中心点を指定して縦線   TRI : 下の頂点を指定して逆三角形
 ;;;
 ;;; 【自動ブロック化】KL・TRIモードでは、四角形と追加図形を
 ;;;   1つのブロックにする（基点: 四角形の左下 / ブロック名: BLK_ランダム8文字）
 ;;;   RCモード（四角形のみ）はブロック化しない
+;;;
+;;; 【画層】ブロックとその中の図形を、次の画層にする（無ければ作成）
+;;;   KLモード : L-KAGU   TRIモード : L-KIKI
+;;;   RCモード : 現在の画層のまま
 ;;;
 ;;; 【追加図形】四角形の上辺の中点に作図
 ;;;   KL  : 中点を中心にした長さ100の縦線（上下に50ずつ）
@@ -38,6 +44,23 @@
   s
 )
 
+;; 現在のモードで使う画層名を返す（画層が無ければ作成する）
+(defun rc-layer (/ name)
+  (setq name (cond ((= *rc-mode* "KL") "L-KAGU")
+                   ((= *rc-mode* "TRI") "L-KIKI")))
+  (cond
+    ((null name) (getvar "CLAYER"))
+    (T
+     (if (not (tblsearch "LAYER" name))
+       (entmake (list '(0 . "LAYER")
+                      '(100 . "AcDbSymbolTableRecord")
+                      '(100 . "AcDbLayerTableRecord")
+                      (cons 2 name)
+                      '(70 . 0)
+                      '(62 . 7)
+                      '(6 . "Continuous"))))
+     name)))
+
 ;; 閉じた軽量ポリラインを直接作図する
 ;;   ucs-pts : 頂点のリスト(現在のUCS座標)
 ;;   成功すれば図形データ、失敗すれば nil を返す
@@ -50,7 +73,7 @@
     (append
       (list '(0 . "LWPOLYLINE")
             '(100 . "AcDbEntity")
-            (cons 8 (getvar "CLAYER"))
+            (cons 8 (rc-layer))
             '(100 . "AcDbPolyline")
             (cons 90 (length pts))
             '(70 . 1)                    ; 1 = 閉じる
@@ -71,7 +94,7 @@
 (defun rc-make-kl (pt)
   (entmake
     (list '(0 . "LINE")
-          (cons 8 (getvar "CLAYER"))
+          (cons 8 (rc-layer))
           (cons 10 (trans (list (car pt) (- (cadr pt) 50.0) (caddr pt)) 1 0))
           (cons 11 (trans (list (car pt) (+ (cadr pt) 50.0) (caddr pt)) 1 0)))))
 
@@ -84,9 +107,9 @@
 
 ;; 現在のモード名
 (defun rc-mode-name ()
-  (cond ((= *rc-mode* "KL") "KL")
-        ((= *rc-mode* "TRI") "TRI")
-        (T "RC")))
+  (cond ((= *rc-mode* "KL") "KL付き")
+        ((= *rc-mode* "TRI") "TRI付き")
+        (T "四角のみ")))
 
 ;; キー入力でモードを切り替える（K=KL / M=TRI / R=RC）
 (defun rc-set-mode (key)
@@ -135,7 +158,7 @@
       (entmake
         (list '(0 . "INSERT")
               (cons 2 nm)
-              (cons 8 (getvar "CLAYER"))
+              (cons 8 (rc-layer))
               (cons 10 (trans base 1 nrm))
               '(41 . 1.0) '(42 . 1.0) '(43 . 1.0)
               (cons 50 (angle '(0.0 0.0 0.0) (trans '(1.0 0.0 0.0) 1 nrm T)))
@@ -149,7 +172,7 @@
   ;; 基点指定（K / M / R で切り替えてから指定できる）
   (while (progn
            (initget "K M R")
-           (setq pt1 (getpoint (strcat "\n基点を指定 [KL(K)/TRI(M)/RC(R)] (現在: " (rc-mode-name) "): ")))
+           (setq pt1 (getpoint (strcat "\n【" (rc-mode-name) "】基点を指定 [KL付き(K)/TRI付き(M)/四角のみ(R)]: ")))
            (member pt1 '("K" "M" "R")))
     (rc-set-mode pt1))
   (if pt1
@@ -159,10 +182,7 @@
       (while loop
         (initget 6 "B K M R") ; ゼロ・負数禁止 / B=基点再指定 / K,M,R=切替
         (setq width
-               (getreal (strcat "\nX方向(幅)を入力 [基点指定(B)/KL(K)/TRI(M)/RC(R)] <終了>"
-                                " (現在: " (rc-mode-name) ")"
-                                " (基点 X=" (rc-fmt (car pt1))
-                                " Y=" (rc-fmt (cadr pt1)) "): ")))
+               (getreal (strcat "\n【" (rc-mode-name) "】幅(X)を入力 [KL付き(K)/TRI付き(M)/四角のみ(R)/基点指定(B)] <終了>: ")))
         (cond
           ;; Enter → 終了
           ((null width) (setq loop nil))
@@ -179,7 +199,7 @@
           (T
            (initget 6) ; ゼロ・負数禁止（Enterのみは許可）
            (setq height
-                  (getreal (strcat "\nY方向(高さ)を入力 <" (rc-fmt width) ">: ")))
+                  (getreal (strcat "\n【" (rc-mode-name) "】高さ(Y)を入力 <" (rc-fmt width) ">: ")))
            (if (null height) (setq height width)) ; Enterのみ → 幅と同じ値
 
            (if (rc-make-rect pt1 width height)
@@ -210,8 +230,21 @@
 (defun C:RCK () (rc-main "KL"))   ; KL付きで開始
 (defun C:RCM () (rc-main "TRI"))  ; TRI付きで開始
 
+;; KL 単体 : 指定点を中心に縦線（*rc-mode* をローカルにして現在の画層を使う）
+(defun C:KL (/ pt *rc-mode*)
+  (if (setq pt (getpoint "\n中心となる点を選択: "))
+    (rc-make-kl pt))
+  (princ))
+
+;; TRI 単体 : 指定点を下の頂点にした逆三角形
+(defun C:TRI (/ pt *rc-mode*)
+  (if (setq pt (getpoint "\n三角形の一番下の頂点を指定: "))
+    (rc-make-tri pt))
+  (princ))
+
 (princ "\n[RC] ロード完了")
 (princ "\n  RC=四角形のみ / RCK=KL付き / RCM=TRI付き（KL・TRI付きは自動ブロック化）")
+(princ "\n  KL=縦線のみ / TRI=逆三角形のみ")
 (princ "\n  基点指定 → 幅 → 高さ(Enterで幅と同じ) を連続作図（次は右へ500離れた位置）")
 (princ "\n       幅の入力でEnter=終了 / B=基点を指定し直す / K=KL / M=TRI / R=RC")
 (princ)
