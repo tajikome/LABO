@@ -4,6 +4,8 @@
 ;;;      図心モード: 選択したオブジェクトの図心(外接矩形の中心)に文字を配置する。
 ;;;       ブロックの場合は、ブロック内部の四角(閉じた4頂点のポリライン)の図心に配置する。
 ;;; MJJ : 図心モードで開始する(J でクリック位置方式に切替可)。
+;;; 位置指定の入力中に H を入力すると、選択した文字をその場で180度反転する。
+;;; MJH : 選択した文字の180度反転だけを実行する。
 ;;; 配置後に文字編集(DDEDIT)が開き、その場で文字内容を入力する。
 (vl-load-com)
 
@@ -80,18 +82,53 @@
             '(lambda () (vlax-erased-p (vlax-ename->vla-object ent)))))
   (or (vl-catch-all-error-p r) (and r T)))
 
-;; ひとつ戻る: 直前に配置した文字を削除する
-(defun MJ:undo ( / ent)
-  ;; すでに削除済み(Undo等)の図形は履歴から読み飛ばす
-  (while (and *MJ-HIST* (MJ:erased-p (car *MJ-HIST*)))
+;; 文字をそれぞれの中心を軸に180度回転する。成功=T / 失敗=nil
+(defun MJ:rot180 (ent / obj cen)
+  (and (not (MJ:erased-p ent))
+       (setq cen (MJ:bbox-center ent))
+       (setq obj (vlax-ename->vla-object ent))
+       (not (vl-catch-all-error-p
+              (vl-catch-all-apply
+                '(lambda () (vla-Rotate obj (vlax-3d-point cen) pi)))))))
+
+;; 選択した文字を一括反転する(H)。続行=T
+(defun MJ:flip ( / ss i ent done ng)
+  (princ "\n反転する文字を選択してください。")
+  (if (setq ss (ssget '((0 . "TEXT,MTEXT"))))
+    (progn
+      (setq i 0 done nil ng 0)
+      (repeat (sslength ss)
+        (setq ent (ssname ss i))
+        (if (MJ:rot180 ent)
+          (setq done (cons ent done))
+          (setq ng (1+ ng)))
+        (setq i (1+ i)))
+      (if done
+        (setq *MJ-HIST* (cons done *MJ-HIST*)))   ; リスト=反転の履歴
+      (princ (strcat "\n" (itoa (length done)) " 個の文字を反転しました。"))
+      (if (> ng 0)
+        (princ (strcat "\n" (itoa ng) " 個は反転できませんでした(ロック画層などを確認してください)。")))))
+  T)
+
+;; ひとつ戻る: 直前の配置(削除)または反転(元の向きに戻す)を取り消す
+(defun MJ:undo ( / item)
+  ;; すでに削除済み(Undo等)の配置図形は履歴から読み飛ばす
+  (while (and *MJ-HIST*
+              (/= (type (car *MJ-HIST*)) 'LIST)
+              (MJ:erased-p (car *MJ-HIST*)))
     (setq *MJ-HIST* (cdr *MJ-HIST*)))
   (if (null *MJ-HIST*)
-    (princ "\n戻せる文字がありません。")
+    (princ "\n戻せる操作がありません。")
     (progn
-      (setq ent (car *MJ-HIST*))
-      (entdel ent)
-      (setq *MJ-HIST* (cdr *MJ-HIST*))
-      (princ "\n直前の文字を削除しました(ひとつ戻る)。")))
+      (setq item (car *MJ-HIST*)
+            *MJ-HIST* (cdr *MJ-HIST*))
+      (if (= (type item) 'LIST)
+        (progn
+          (foreach ent item (MJ:rot180 ent))
+          (princ "\n直前の反転を元に戻しました。"))
+        (progn
+          (entdel item)
+          (princ "\n直前の文字を削除しました(ひとつ戻る)。")))))
   T)
 
 ;; MJ: 1回分の配置。続行=T / 終了=nil
@@ -222,7 +259,8 @@
 ;;; ============================================================
 ;;; MJ : クリック位置から指定方向へ120離して文字を配置
 ;;;      途中で J を入力 → オブジェクトの図心に配置する方式へ切替(再度 J で戻る / 次回もMJはクリック位置方式、MJJは図心方式から開始)
-;;;      途中で U を入力 → 直前に配置した文字を削除してひとつ戻る(繰り返し可)
+;;;      途中で H を入力 → 選択した文字を180度反転(U で元に戻せる)
+;;;      途中で U を入力 → 直前の配置・反転を取り消してひとつ戻る(繰り返し可)
 ;;;      方向指定の途中でEnter → クリック位置の指定に戻る
 ;;; ============================================================
 (defun MJ:main (cenmode / *error* stl pt sel)
@@ -234,10 +272,11 @@
     (if *MJ-CEN*
       ;; ---- 図心方式 ----
       (progn
-        (initget "J U")
-        (setq sel (entsel "\n文字を配置するオブジェクトを選択 [クリック位置方式に切替(J)/ひとつ戻る(U)] <終了>: "))
+        (initget "J U H")
+        (setq sel (entsel "\n文字を配置するオブジェクトを選択 [クリック位置方式に切替(J)/文字反転(H)/ひとつ戻る(U)] <終了>: "))
         (cond
           ((= sel "U") (MJ:undo))
+          ((= sel "H") (MJ:flip))
           ((= sel "J")
            (setq *MJ-CEN* nil)
            (princ "\n→ クリック位置方式に切り替えました。")
@@ -246,13 +285,14 @@
           (T (MJ:do-center (car sel) stl))))
       ;; ---- クリック位置方式 ----
       (progn
-        (initget "R J U")
+        (initget "R J U H")
         (setq pt (getpoint
-                   (strcat "\nクリック位置を指定 [回転反転(R)/図心方式に切替(J)/ひとつ戻る(U)] <現在: "
+                   (strcat "\nクリック位置を指定 [回転反転(R)/図心方式に切替(J)/文字反転(H)/ひとつ戻る(U)] <現在: "
                            (if *MJ-REV* "反転(X+=90 / X-=270)" "標準(X+=270 / X-=90)")
                            ">: ")))
         (cond
           ((= pt "U") (MJ:undo))
+          ((= pt "H") (MJ:flip))
           ((= pt "J")                       ; 図心方式へ切替
            (setq *MJ-CEN* T)
            (princ "\n→ 図心方式に切り替えました。")
@@ -271,5 +311,12 @@
 (defun c:MJ () (MJ:main nil))
 (defun c:MJJ () (MJ:main T))
 
-(princ "\n読込完了: MJ(クリック位置から120離して配置) / MJJ(図心に配置) ※途中でJを入力すると方式切替")
+;; MJH: 文字反転だけを実行する
+(defun c:MJH ( / *error*)
+  (defun *error* (msg) (MJ:err msg))
+  (setq *MJ-HIST* nil)
+  (MJ:flip)
+  (princ))
+
+(princ "\n読込完了: MJ(クリック位置から120離して配置) / MJJ(図心に配置) / MJH(文字反転) ※途中でJを入力すると方式切替")
 (princ)

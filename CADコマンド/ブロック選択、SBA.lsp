@@ -1,8 +1,6 @@
 ;;; ============================================================
 ;;; 同一ブロック一括選択
-;;;   SBW : 窓選択（指定した範囲内）で選択ブロックと同名のブロックを一括選択
-;;;   SBX : 現在の空間（表示中のタブ）全体で一括選択
-;;;   SBA : 図面全体（モデル + 全レイアウト）で一括選択
+;;;   SBA : 窓選択 → 何も選択しなければ図面全体（モデル + 全レイアウト）で一括選択
 ;;;
 ;;; ポイント
 ;;;   1. 事前選択があればそのまま使用 → 基準ブロックの追加クリックゼロ
@@ -61,8 +59,8 @@
   )
 )
 
-;; --- 共通処理   space-mode: "WIN"=窓選択 / "CUR"=現在空間 / "ALL"=図面全体 ---
-(defun _sbx:run (space-mode / ss names cand i n en nm res bycnt msg)
+;; --- 共通処理 ---
+(defun _sbx:run (/ whole ss names cand i n en nm res bycnt msg)
   ;; 事前選択があればそれを使用、無ければブロック選択を促す
   (if (not (setq ss (ssget "_I")))
     (progn
@@ -70,6 +68,8 @@
       (setq ss (ssget '((0 . "INSERT"))))
     )
   )
+  ;; 事前選択を解除（次の窓選択にそのまま使われないようにする）
+  (sssetfirst nil nil)
   (cond
     ((null ss) (princ "\nキャンセルしました。"))
     (t
@@ -77,19 +77,14 @@
       (if (null names)
         (princ "\n選択の中にブロックがありませんでした。")
         (progn
-          ;; 候補: モードに応じて対象範囲内の INSERT を取得
-          (setq cand
-            (cond
-              ((= space-mode "ALL")
-               (ssget "X" '((0 . "INSERT")))
-              )
-              ((= space-mode "WIN")
-               (princ (strcat "\n検索範囲を選択してください (" (_sbx:join ", " names) "): "))
-               (ssget '((0 . "INSERT")))
-              )
-              (t ;; CUR
-               (ssget "X" (list '(0 . "INSERT") (cons 410 (getvar "CTAB"))))
-              )
+          ;; 候補: 窓選択した範囲内の INSERT を取得
+          (princ (strcat "\n検索範囲を窓選択 (" (_sbx:join ", " names) ") <Enterで図面全体>: "))
+          (setq cand (ssget '((0 . "INSERT"))))
+          ;; 窓選択で何も選択しなければ図面全体
+          (if (null cand)
+            (progn
+              (setq whole T)
+              (setq cand (ssget "_X" '((0 . "INSERT"))))
             )
           )
           
@@ -118,11 +113,7 @@
                   "\n● ブロック: " (_sbx:join ", " names)
                   "\n● 合計: " (itoa (sslength res)) " 個"
                   "  /  範囲: "
-                  (cond
-                    ((= space-mode "ALL") "図面全体")
-                    ((= space-mode "WIN") "窓選択範囲")
-                    (t (strcat "空間「" (getvar "CTAB") "」"))
-                  )
+                  (if whole "図面全体" "窓選択範囲")
                 )
               )
               (princ msg)
@@ -142,10 +133,8 @@
 )
 
 ;; --- コマンド定義 ---
-(defun c:SBW () (_sbx:run "WIN"))   ; 窓選択（ユーザーが範囲指定）
-(defun c:SBX () (_sbx:run "CUR"))   ; 現在の空間全体（クリック不要で全選択）
-(defun c:SBA () (_sbx:run "ALL"))   ; 図面全体（モデル+全レイアウト）
+(defun c:SBA () (_sbx:run))  ; 窓選択→なければ図面全体
 
 (princ "\n[同一ブロック一括選択] 読込完了")
-(princ "\nコマンド: SBW(窓選択) / SBX(現在の空間) / SBA(図面全体)")
+(princ "\nコマンド: SBA(窓選択→なければ図面全体)")
 (princ)
