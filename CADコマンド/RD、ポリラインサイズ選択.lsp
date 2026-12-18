@@ -12,8 +12,24 @@
   )
 )
 
-(defun c:RD ( / wInput hInput modeInput ss i ent obj minpt maxpt pw ph matchSS layName layObj isVisible
-               preSS sz sizeList found n )
+; 左下の点 pt(UCS)から 幅 w × 高さ h の閉じたポリラインを現在の画層に作図する
+(defun PD:makerect ( pt w h / p x y )
+  (setq p (trans pt 1 0)
+        x (car p)
+        y (cadr p))
+  (entmake
+    (list '(0 . "LWPOLYLINE") '(100 . "AcDbEntity") '(100 . "AcDbPolyline")
+          '(90 . 4) '(70 . 1) (cons 38 (caddr p))
+          (list 10 x y)
+          (list 10 (+ x w) y)
+          (list 10 (+ x w) (+ y h))
+          (list 10 x (+ y h))
+    )
+  )
+)
+
+(defun c:RD ( / wInput hInput ss i ent obj minpt maxpt pw ph matchSS layName layObj isVisible
+               preSS sz sizeList found n pt )
   (vl-load-com)
 
   ;; 前回の入力値保持用（初期値設定）
@@ -79,23 +95,21 @@
   (setq hInput (getreal (strcat "\n検索する高さ (Y方向) を入力 <" (rtos *QSP_LAST_H* 2 4) ">: ")))
   (if hInput (setq *QSP_LAST_H* hInput))
 
-  ;; 選択モードの指定 (標準: 図面全体 / W: 窓選択)
-  (initget "W w")
-  (setq modeInput (getkword "\n検索範囲を選択 [窓選択(W)] <図面全体>: "))
-
-  ;; 図形取得処理
-  (cond
-    ((or (= modeInput "W") (= modeInput "w"))
-     (princ "\n検索対象のポリラインを窓選択してください:")
-     (setq ss (ssget '((0 . "LWPOLYLINE,POLYLINE")))))
-    (t
-     (setq ss (ssget "X" '((0 . "LWPOLYLINE,POLYLINE")))))
+  ;; 検索範囲 (標準: 窓選択 / 何も選択せず Enter: 図面全体)
+  (sssetfirst nil nil) ;; 先行選択を解除してから窓選択する
+  (princ "\n検索範囲を窓選択してください <Enter=図面全体>: ")
+  (setq ss (ssget '((0 . "LWPOLYLINE,POLYLINE"))))
+  (if (null ss)
+    (progn
+      (princ "\n図面全体を検索します。")
+      (setq ss (ssget "_X" '((0 . "LWPOLYLINE,POLYLINE"))))
+    )
   )
 
   ;; サイズ・画層状態判定・一括選択
+  (setq matchSS (ssadd))
   (if ss
     (progn
-      (setq matchSS (ssadd))
       (repeat (setq i (sslength ss))
         (setq ent (ssname ss (setq i (1- i))))
         (setq obj (vlax-ename->vla-object ent))
@@ -126,15 +140,24 @@
         )
       )
       
-      (if (> (sslength matchSS) 0)
-        (progn
-          (sssetfirst nil matchSS)
-          (princ (strcat "\n" (itoa (sslength matchSS)) " 個のポリラインを選択しました。"))
+    )
+  )
+
+  ;; 該当があれば選択、なければ作図
+  (if (> (sslength matchSS) 0)
+    (progn
+      (sssetfirst nil matchSS)
+      (princ (strcat "\n" (itoa (sslength matchSS)) " 個のポリラインを選択しました。"))
+    )
+    (progn
+      (princ "\n該当するポリラインは見つかりませんでした。")
+      (if (and (> *QSP_LAST_W* 0.0) (> *QSP_LAST_H* 0.0))
+        (if (setq pt (getpoint "\n作図する左下の点を指定 <Enter=作図しない>: "))
+          (PD:makerect pt *QSP_LAST_W* *QSP_LAST_H*)
         )
-        (princ "\n該当するポリラインは見つかりませんでした。")
+        (princ "\n幅と高さが0以下のため作図できません。")
       )
     )
-    (princ "\n対象オブジェクトが選択されませんでした。")
   )
   (princ)
 )

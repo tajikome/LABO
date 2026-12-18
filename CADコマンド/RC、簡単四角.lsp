@@ -15,6 +15,8 @@
 ;;;   変更コマンド
 ;;;     TK : 選択したブロック（RCMで作成したもの）のTRIをKLに変更
 ;;;          ブロックの画層はそのまま。内部の図形は0画層にして作り直される
+;;;   回転コマンド
+;;;     RCH : 選択した図形を180°回転（選択全体の中心が回転の基点）
 ;;;
 ;;; 【自動ブロック化】KL・TRIモードでは、四角形と追加図形を
 ;;;   1つのブロックにする（基点: 四角形の左下 / ブロック名: BLK_ランダム8文字）
@@ -330,6 +332,47 @@
                        "")))))
   (princ))
 
+;; ---------------------------------------------------------------
+;; RCH : 選択した図形を180°回転（選択全体の中心が基点）
+;; ---------------------------------------------------------------
+
+;; 選択セット全体の中心(WCS)を返す。求められない場合は nil
+(defun rc-ss-center (ss / i res minpt maxpt lo hi xmin ymin xmax ymax)
+  (setq i 0)
+  (repeat (sslength ss)
+    (setq res (vl-catch-all-apply
+                'vla-GetBoundingBox
+                (list (vlax-ename->vla-object (ssname ss i)) 'minpt 'maxpt))
+          i (1+ i))
+    (if (not (vl-catch-all-error-p res))
+      (progn
+        (setq lo (vlax-safearray->list minpt)
+              hi (vlax-safearray->list maxpt)
+              xmin (if xmin (min xmin (car lo)) (car lo))
+              ymin (if ymin (min ymin (cadr lo)) (cadr lo))
+              xmax (if xmax (max xmax (car hi)) (car hi))
+              ymax (if ymax (max ymax (cadr hi)) (cadr hi))))))
+  (if xmin
+    (list (/ (+ xmin xmax) 2.0) (/ (+ ymin ymax) 2.0) 0.0)))
+
+(defun C:RCH (/ ss cen ce)
+  (vl-load-com)
+  ;; 先に選択してあればそれを使い、なければ選択する（ロック画層は除く）
+  (if (not (setq ss (ssget "_I")))
+    (progn
+      (princ "\n180°回転する図形を選択: ")
+      (setq ss (ssget "_:L"))))
+  (if ss
+    (if (setq cen (rc-ss-center ss))
+      (progn
+        (setq ce (getvar "CMDECHO"))
+        (setvar "CMDECHO" 0)
+        (command "_.rotate" ss "" "_non" (trans cen 0 1) 180)
+        (setvar "CMDECHO" ce)
+        (princ (strcat "\n" (itoa (sslength ss)) "個の図形を180°回転しました")))
+      (princ "\n回転の中心を求められませんでした")))
+  (princ))
+
 ;; KL 単体 : 指定点を中心に縦線（*rc-mode* をローカルにして現在の画層を使う）
 (defun C:KL (/ pt *rc-mode*)
   (if (setq pt (getpoint "\n中心となる点を選択: "))
@@ -344,7 +387,7 @@
 
 (princ "\n[RC] ロード完了")
 (princ "\n  RC=四角形のみ / RCK=KL付き / RCM=TRI付き（KL・TRI付きは自動ブロック化）")
-(princ "\n  KL=縦線のみ / TRI=逆三角形のみ / TK=ブロックのTRIをKLに変更")
+(princ "\n  KL=縦線のみ / TRI=逆三角形のみ / TK=ブロックのTRIをKLに変更 / RCH=180°回転")
 (princ "\n  基点指定 → 幅 → 高さ(Enterで幅と同じ) を連続作図（次は右へ500離れた位置）")
 (princ "\n       幅の入力でEnter=終了 / B=基点を指定し直す / K=KL / M=TRI / R=RC")
 (princ)

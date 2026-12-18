@@ -1,64 +1,65 @@
-;; PDFDIR - 2026-11-21 / Windows AutoCAD 2026
-;; Start the PDF / plot-to-file "save as" dialog in the folder of the current drawing.
-;; Writes only the PLOTTOFILEPATH setting (Options > Plot and Publish > Plot to file).
-;; No file or drawing data is deleted, moved, edited or optimized.
-;; Unsaved drawings (no folder yet) are skipped and the existing setting is kept.
+;;; PDFDIR.lsp
+;;; 印刷/PDF出力の直前に「印刷ファイルのデフォルトの場所」を現在の図面フォルダへ設定する
+;;; PDFDIR    : 有効化(ロード時にも自動で有効)+現在の設定パスを表示
+;;; PDFDIROFF : 無効化(設定は空白に戻す)
+
 (vl-load-com)
 
-;; Commands that open the PDF / plot-to-file save dialog.
-(setq pdfdir:cmds '("PLOT" "-PLOT" "EXPORTPDF"))
+(setq *pdfdir-cmds*
+  '("PLOT" "-PLOT" "PUBLISH" "-PUBLISH" "EXPORTPDF" "EXPORT" "-EXPORT"))
 
-;; Folder of the current drawing without a trailing separator, or nil.
-(defun pdfdir:folder ( / p n)
-  (if (= 1 (getvar "DWGTITLED"))
-    (progn
-      (setq p (getvar "DWGPREFIX")
-            n (strlen p))
-      (if (and (> n 3) (member (substr p n 1) '("\\" "/")))
-        (setq p (substr p 1 (1- n))))
-      (if (vl-file-directory-p p) p))))
+(defun pdfdir:out ()
+  (vla-get-Output (vla-get-Preferences (vlax-get-acad-object))))
 
-;; Point PLOTTOFILEPATH at the current drawing's folder. Returns the folder or nil.
-(defun pdfdir:apply ( / dir res)
-  (setq dir (pdfdir:folder))
-  (if dir
-    (progn
-      (if (/= (strcase (getvar "PLOTTOFILEPATH")) (strcase dir))
-        (progn
-          (setq res (vl-catch-all-apply 'setvar (list "PLOTTOFILEPATH" dir)))
-          (if (vl-catch-all-error-p res)
-            (princ (strcat "\nPDFDIR: could not set the folder: "
-                           (vl-catch-all-error-message res))))))
-      dir)))
+;; 設定を書き込む。失敗時はエラー内容を返す
+(defun pdfdir:set (path / r)
+  (setq r (vl-catch-all-apply 'vla-put-DefaultPlotToFilePath
+                              (list (pdfdir:out) path)))
+  (if (vl-catch-all-error-p r)
+    (vl-catch-all-error-message r)
+    nil))
 
-;; Runs just before PLOT / EXPORTPDF. Never lets an error reach the command.
-(defun pdfdir:on-command (rx info)
-  (if (member (strcase (car info)) pdfdir:cmds)
-    (vl-catch-all-apply 'pdfdir:apply nil))
-  (princ))
+;; 現在の設定値を読み戻す
+(defun pdfdir:get ( / r)
+  (setq r (vl-catch-all-apply 'vla-get-DefaultPlotToFilePath
+                              (list (pdfdir:out))))
+  (if (vl-catch-all-error-p r)
+    (strcat "(取得エラー: " (vl-catch-all-error-message r) ")")
+    r))
 
-(defun pdfdir:off ()
-  (if pdfdir:rx
-    (progn
-      (vl-catch-all-apply 'vlr-remove (list pdfdir:rx))
-      (setq pdfdir:rx nil))))
+;; 図面フォルダを設定し、結果を表示
+(defun pdfdir:update ( / dir err)
+  (setq dir (getvar "DWGPREFIX"))
+  (cond
+    ((or (not dir) (= dir "") (not (vl-file-directory-p dir)))
+     (princ "\nPDFDIR: 図面が未保存のため設定をスキップしました"))
+    (t
+     (setq dir (vl-string-right-trim "\\" dir))
+     (setq err (pdfdir:set dir))
+     (if err
+       (princ (strcat "\nPDFDIR: 設定に失敗しました → " err))
+       (progn
+         (princ (strcat "\nPDFDIR: 図面フォルダ → " dir))
+         (princ (strcat "\nPDFDIR: 設定後の値    → " (pdfdir:get))))))))
 
-;; Reload-safe: drop our own old reactor first, then register again.
-(pdfdir:off)
-(setq pdfdir:rx
-  (vlr-command-reactor "PDFDIR" '((:vlr-commandWillStart . pdfdir:on-command))))
+(defun pdfdir:cb (rx cmd)
+  (if (member (strcase (car cmd)) *pdfdir-cmds*)
+    (pdfdir:update)))
 
-;; PDFDIR    : apply now and show the current plot-to-file folder.
 (defun c:PDFDIR ()
-  (pdfdir:apply)
-  (princ (strcat "\nPDFDIR: plot-to-file folder = " (getvar "PLOTTOFILEPATH")))
+  (if (not *pdfdir-rx*)
+    (setq *pdfdir-rx*
+      (vlr-command-reactor nil '((:vlr-commandWillStart . pdfdir:cb)))))
+  (princ "\nPDFDIR: 有効(PDF保存先を図面フォルダから開始します)")
+  (pdfdir:update)
   (princ))
 
-;; PDFDIROFF : stop following the drawing folder (the folder set last stays as is).
 (defun c:PDFDIROFF ()
-  (pdfdir:off)
-  (princ "\nPDFDIR: off. Set the folder in OPTIONS > Plot and Publish if needed.")
+  (if *pdfdir-rx*
+    (progn (vlr-remove *pdfdir-rx*) (setq *pdfdir-rx* nil)))
+  (pdfdir:set "")
+  (princ "\nPDFDIR: 無効(設定を空白に戻しました)")
   (princ))
 
-(princ "\nPDFDIR loaded: PDF output dialog starts in the drawing folder. (PDFDIROFF to stop)")
+(c:PDFDIR)
 (princ)
